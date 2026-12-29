@@ -1,0 +1,27 @@
+{
+  "name": "virtual-pianist",
+  "version": "1.0.0",
+  "description": "An offline piano player with animated hands, MusicXML and MIDI import, and optional score recognition on macOS.",
+  "main": "index.html",
+  "scripts": {
+    "test": "node build.js && node test-pdf.js && node test.js && node test-import.js",
+    "build": "node build.js",
+    "render": "node render.js",
+    "start": "node server.js"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.1"
+  },
+  "type": "module",
+  "dependencies": {
+    "fflate": "^0.8.4",
+    "midi-file": "^1.2.4",
+    "pdf-lib": "^1.17.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/akrowczyk/virtual-pianist.git"
+  }
+}

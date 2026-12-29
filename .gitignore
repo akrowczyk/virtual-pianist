@@ -1,0 +1,25 @@
+# Local tools, dependencies and test output
+node_modules/
+.test/
+.tools/
+.DS_Store
+.env
+.env.*
+*.log
+
+# Personal scores, recordings and video exports in the project root
+/*.mp4
+/*.mov
+/*.mp3
+/*.wav
+/*.m4a
+/*.png
+/*.jpg
+/*.jpeg
+/*.heic
+/*.pdf
+/*.mxl
+/*.musicxml
+/*.xml
+/*.mid
+/*.midi
