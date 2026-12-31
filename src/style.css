@@ -314,7 +314,20 @@ input:hover::-webkit-slider-thumb {
   border-top: 1px solid #ffffff1a;
   border-radius: 0 0 8px 8px;
 }
+#expression {
+  border-top: 1px solid #ffffff1a;
+  border-radius: 0 0 8px 8px;
+  gap: 10px;
+}
+#expression::after {
+  content: '○';
+}
+#expression[aria-pressed='true']::after {
+  content: '✓';
+}
 #speeds {
+  max-height: calc(100dvh - 120px);
+  overflow-y: auto;
   bottom: calc(100% + 14px);
   min-width: 105px;
   left: 50%;
@@ -577,6 +590,54 @@ header {
   }
 }
 
+#review {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 0;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  color: #ffd69c;
+  background: #261d13e8;
+  border: 1px solid #f4ce893d;
+  white-space: nowrap;
+  font-size: 13px;
+}
+body:has(#review:not([hidden])) #status { top: max(150px, 19vh); }
+#review.valid { background: #171613cf; color: var(--gold); }
+#review.valid svg { display: none; }
+#review.valid::after { content: '›'; font-size: 18px; }
+#sections { max-height: 42dvh; overflow: auto; }
+#sections button {
+  width: 100%;
+  padding: 0 9px;
+  text-align: left;
+  justify-content: space-between;
+  font-size: 14px;
+}
+#sections time { font-variant-numeric: tabular-nums; color: #b9ada0; }
+#sections button:hover, #sections button[aria-current] { background: #f4ce8912; color: var(--gold); }
+#review svg { width: 16px; height: 16px; }
+#warnings p, #warningList { font-size: 14px; line-height: 1.55; }
+#warnings p { color: #cbc4b9; }
+#warningList {
+  padding: 4px 10px 4px 20px;
+  color: var(--gold);
+  overflow-wrap: anywhere;
+  max-height: 40dvh;
+  overflow-y: auto;
+}
+#warningList button {
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 0;
+  height: auto;
+}
+#warningList button:hover { text-decoration: underline; }
+#warnings { max-height: 90dvh; overflow-y: auto; }
+#warningList li + li { margin-top: 8px; }
+#warnings,
 #scan {
   width: min(405px, 90vw);
   padding: 28px;
@@ -586,10 +647,12 @@ header {
   border: 1px solid #f4ce893b;
   border-radius: 19px;
 }
+#warnings::backdrop,
 #scan::backdrop {
   background: #050506ad;
   backdrop-filter: blur(7px);
 }
+#warnings h2,
 #scan h2 {
   font:
     normal 29px Georgia,
@@ -663,6 +726,7 @@ header {
   padding: 0 13px;
   font-size: 14px;
 }
+#warnings .actions button,
 #scanStart {
   background: var(--gold);
   color: #191510;

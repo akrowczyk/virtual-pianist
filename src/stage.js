@@ -323,7 +323,9 @@ export class Stage {
     c.globalCompositeOperation = 'source-over'
     for (const pose of poses) {
       const [x, y] = pose[0]
-      draw(c, shade, x * u, kh - y * u, u * 4, u * 4.5, 0.75)
+      // The broad light comes from the player's right. The raised
+      // palm casts a softer, longer shadow than the contacting pads.
+      draw(c, shade, (x - 0.54) * u, kh - (y - 0.14) * u, u * 4.15, u * 4.5, 0.85)
       for (let j = 1; j < pose.length; j++) {
         // A lifted finger casts a larger, softer shadow. Contact occlusion
         // tightens around the pad as it touches the key.
@@ -331,8 +333,8 @@ export class Stage {
         const height = Math.max(0, z - 0.2)
         c.save()
         c.translate(
-          (px + kx) * 0.5 * u + u * (0.053 + 0.12 * height),
-          kh - (py + ky) * 0.5 * u + u * (0.17 + 0.16 * height),
+          (px + kx) * 0.5 * u - u * (0.23 + 0.27 * height),
+          kh - (py + ky) * 0.5 * u + u * (0.115 + 0.135 * height),
         )
         c.rotate(Math.atan2(px - kx, py - ky))
         draw(
@@ -340,19 +342,19 @@ export class Stage {
           shade,
           0,
           0,
-          u * (0.75 + height * 0.24),
-          u * (0.91 + Math.hypot(px - kx, py - ky) * 0.62),
-          0.5 - height * 0.153,
+          u * (0.94 + height * 0.34),
+          u * (1.05 + Math.hypot(px - kx, py - ky) * 0.62),
+          0.61 - height * 0.155,
         )
         c.restore()
         draw(
           c,
           shade,
-          px * u + 0.025 * u,
+          (px - 0.085 - 0.22 * height) * u,
           kh - py * u + 0.038 * u,
-          u * (0.53 + 0.16 * height),
+          u * (0.59 + 0.27 * height),
           u * (0.65 + 0.22 * height),
-          0.27 + 0.42 * press,
+          0.35 + 0.43 * press,
         )
       }
     }
@@ -437,7 +439,15 @@ export class Stage {
       const sharp = black(e.n),
         b = u * (sharp ? 0.59 : 0.81)
       if (dt <= 0) {
-        lit.push({ ...e, power: clamp(1 - (age - e.dur) / 0.41) ** 2, age })
+        // Fade the key itself sooner than the embers above it so a
+        // previous strike doesn't look like another depressed key.
+        const tail = Math.max(0, age - e.dur)
+        lit.push({
+          ...e,
+          power: clamp(1 - tail / 0.145) ** 2,
+          glow: clamp(1 - tail / 0.41) ** 3,
+          age,
+        })
       }
       if (e.manual || age >= e.dur) continue
       const len = Math.max(b * 0.66, scale * e.dur - 2.6)
@@ -476,7 +486,7 @@ export class Stage {
     const poses = this.showHands ? this.hands.frame(piece, time, lit, this) : []
     this.keyboard(lit, poses)
     for (const e of lit)
-      this.spark(c, (e.x - origin) * u, line + rail * 0.32, u, e.power, e.age, e.n * 21.7, motion)
+      this.spark(c, (e.x - origin) * u, line + rail * 0.32, u, e.glow, e.age, e.n * 21.7, motion)
     c.globalCompositeOperation = 'source-over'
     c.fillStyle = gradient(c, 0, h * 0.87, 0, h * 0.13, '#01010100', '#020202')
     c.fillRect(0, h * 0.87, w, h * 0.13)

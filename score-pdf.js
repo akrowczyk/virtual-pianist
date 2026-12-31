@@ -1,3 +1,4 @@
+import { navigationText } from './src/navigation.js'
 import { PDFName, PDFRawStream, decodePDFRawStream } from 'pdf-lib'
 
 const lookup = (obj, key) => obj?.lookup?.(PDFName.of(key))
@@ -47,13 +48,14 @@ export function graphicCover(page) {
 
 // MuseScore embeds a subset of each font. Resolve the glyph codes through
 // that PDF's ToUnicode map, since code 3 does not necessarily mean digit 3.
-function digits(font) {
+function glyphs(font, kind = 'digits') {
   const stream = lookup(font, 'ToUnicode')
   const result = new Map()
   if (!(stream instanceof PDFRawStream)) return result
   const cmap = decode(stream)
+  const [min, max] = kind === 'music' ? [0xe045, 0xe500] : kind === 'text' ? [32, 126] : [48, 57]
   const add = (key, code) => {
-    if (code >= 48 && code <= 57) result.set(key, code - 48)
+    if (code >= min && code <= max) result.set(key, kind === 'digits' ? code - 48 : code)
   }
   for (const [, block] of cmap.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) {
     for (const [, start, end, values] of block.matchAll(
@@ -65,8 +67,8 @@ function digits(font) {
         for (const [, v] of values.matchAll(/<([\da-f]+)>/gi)) add(i++, parseInt(v, 16))
       } else {
         const code = parseInt(values.slice(1), 16)
-        for (let n = 48; n <= 57; n++)
-          if (n >= code && base + n - code <= parseInt(end, 16)) add(base + n - code, n)
+        const last = Math.min(max, code + parseInt(end, 16) - base)
+        for (let n = Math.max(code, min); n <= last; n++) add(base + n - code, n)
       }
     }
   }
@@ -84,7 +86,7 @@ export function stripFingerings(page) {
   if (!(stream instanceof PDFRawStream) || !hasMusicFont(page)) return 0
   const fonts = new Map()
   for (const { key, name, font } of fontsOf(page))
-    if (/(?:^|\+)FreeSerif$/.test(name)) fonts.set(key, digits(font))
+    if (/(?:^|\+)FreeSerif$/.test(name)) fonts.set(key, glyphs(font))
   if (!fonts.size) return 0
   const data = decode(stream)
   const single =
@@ -134,4 +136,139 @@ export function stripFingerings(page) {
     context.register(context.flateStream(Buffer.from(cleaned, 'latin1'))),
   )
   return remove.size
+}
+
+// A conservative second reading of MuseScore's vector print stream. Only
+// interpret isolated glyphs and straight, axis-aligned barlines.
+export function staffLayout(page) {
+  const stream = page.node.Contents()
+  if (!(stream instanceof PDFRawStream) || !hasMusicFont(page)) return []
+  const fonts = new Map(),
+    italic = new Set()
+  for (const { key, name, font } of fontsOf(page))
+    if (/(?:^|\+)(?:MScore|Bravura|Leland|Gonville)$/.test(name))
+      fonts.set(key, glyphs(font, 'music'))
+    else if (/(?:^|\+)(?:FreeSerif|TimesNewRoman|Edwin)/.test(name)) {
+      const face = glyphs(font, 'text')
+      if (/Italic/.test(name)) italic.add(face)
+      fonts.set(key, face)
+    }
+  const labels = [],
+    threes = [],
+    words = [],
+    curves = []
+  let word = ''
+  const symbols = [],
+    lines = [],
+    stack = []
+  let matrix = [1, 1, 0, 0],
+    start,
+    pos,
+    font,
+    size
+  const tokens =
+    /(?:[-.\d]+\s+){6}(?:cm|Tm|c)\b|(?:[-.\d]+\s+){2}[ml]\b|\/\w+\s+[\d.]+\s+Tf\b|<[\da-fA-F]+>\s*Tj\b|\b(?:q|Q|ET)\b/g
+  const data = decode(stream)
+  if (data.length > 8 * 1024 * 1024) return []
+  for (const [token] of data.matchAll(tokens)) {
+    if (symbols.length > 24000 || lines.length > 24000 || stack.length > 100) return []
+    const args = token.split(/\s+/),
+      op = args.pop()
+    const [a, b, c, d, u, v] = args.map(Number)
+    const [sx, sy, x, y] = matrix
+    if (op === 'q') stack.push(matrix)
+    if (op === 'Q') matrix = stack.pop() || matrix
+    if (op === 'cm') {
+      if (b || c) return []
+      matrix = [a * sx, d * sy, x + sx * u, y + sy * v]
+    }
+    if (op === 'm') start = [x + sx * a, y + sy * b]
+    if (op === 'c' && start) {
+      if (Math.abs(start[1] - y - sy * v) < 0.1 && Math.abs(b - d) < 0.1 && x + sx * u > start[0])
+        curves.push({ x: start[0], y: start[1], end: x + sx * u, bend: sy * (b - v) })
+      start = null
+    }
+    if (op === 'l' && start) {
+      if (Math.abs(start[0] - x - sx * a) < 0.01) lines.push([start[0], start[1], y + sy * b])
+      start = null
+    }
+    if (op === 'Tf') {
+      font = fonts.get(args[0].slice(1))
+      size = b
+    }
+    if (op === 'Tm') {
+      pos = [x + sx * u, y + sy * v]
+      word = ''
+    }
+    if (op === 'Tj' && pos) {
+      const code = font?.get(parseInt(args[0].slice(1), 16))
+      if (word.length < 32) word += String.fromCharCode(code || 0)
+      if (code >= 0xe050 && code <= 0xe264)
+        symbols.push({ code, x: pos[0], y: pos[1], unit: (Math.abs(sy) * size) / 4 })
+    }
+    if (op === 'ET' && pos) {
+      const mark = navigationText(word)
+      if (mark) labels.push({ ...mark, text: word, x: pos[0], y: pos[1] })
+      if (word === '3' && italic.has(font)) threes.push({ x: pos[0], y: pos[1] })
+      if (/^(rit(ard(ando)?)?|rall(entando)?|accel(erando)?|a tempo|tempo primo)\.?$/i.test(word))
+        words.push({ text: word, x: pos[0], y: pos[1] })
+      pos = null
+    }
+  }
+  const clefs = symbols.filter((s) => s.code === 0xe050 || s.code === 0xe062)
+  if (clefs.length > 256) return []
+  const systems = []
+  // MuseScore draws a connecting line from just above the top staff
+  // to the first line of the second staff at each barline.
+  for (const first of clefs) {
+    const unit = first.unit
+    const upper = first.y + (first.code === 0xe050 ? 3 : 1) * unit
+    const bars = lines
+      .filter(([x, y, b]) => Math.abs(y - upper) < 0.1 * unit && upper - b > 7 * unit)
+      .sort((a, b) => a[0] - b[0])
+    if (bars.length < 2 || Math.abs(first.x - bars[0][0]) > 2 * unit) continue
+    const lower = bars[0][2]
+    if (!bars.every((l) => Math.abs(l[2] - lower) < unit * 0.1)) continue
+    const staves = [upper, lower].map((top) =>
+      clefs
+        .filter((c) => Math.abs(top - c.y - (c.code === 0xe050 ? 3 : 1) * unit) < 0.12 * unit)
+        .map((c) => ({ x: c.x, sign: c.code === 0xe050 ? 'G' : 'F' }))
+        .sort((a, b) => a.x - b.x),
+    )
+    if (!staves.every((s) => s.length && Math.abs(s[0].x - first.x) < unit)) continue
+    const bounds = bars.map((b) => b[0]).filter((x, i, a) => !i || x - a[i - 1] > unit)
+    const heads = symbols.filter(
+      (s) =>
+        s.code >= 0xe0a2 && s.code <= 0xe0a4 && s.y < upper + 7 * unit && s.y > lower - 11 * unit,
+    )
+    const meters = [upper, lower].map((top) =>
+      symbols
+        .filter((s) => s.code >= 0xe080 && s.code <= 0xe08b && s.y < top && s.y > top - 4 * unit)
+        .map((s) => ({ x: s.x, row: Math.round((top - s.y) / unit), digit: s.code - 0xe080 })),
+    )
+    const accidentals = symbols.filter(
+      (s) => s.code >= 0xe260 && s.y < upper + 7 * unit && s.y > lower - 11 * unit,
+    )
+    const triplets = threes.filter((t) => t.y < upper + 5 * unit && t.y > lower - 9 * unit)
+    const tempos = words.filter((t) => t.y < upper + 6 * unit && t.y > lower - 9 * unit)
+    const arcs = curves.filter(
+      (t) => t.y < upper + 8 * unit && t.y > lower - 10 * unit && Math.abs(t.bend) < 2 * unit,
+    )
+    const navigation = labels.filter((t) => t.y < upper + 8 * unit && t.y > lower - 10 * unit)
+    systems.push({
+      navigation,
+      upper,
+      lower,
+      unit,
+      bounds,
+      staves,
+      heads,
+      meters,
+      accidentals,
+      triplets,
+      tempos,
+      arcs,
+    })
+  }
+  return systems.sort((a, b) => b.upper - a.upper)
 }

@@ -41,7 +41,8 @@ function string(ctx, n) {
     // Hammer position damps the eighth partial. Bass fundamentals radiate weakly.
     const hammer = 0.1 + 0.9 * Math.abs(Math.sin(0.39 * k)) ** 0.74
     const wood = Math.min(1, (freq / 118) ** 1.55) * (1 + 0.14 * Math.sin(freq / 56) + 0.1 * rand())
-    const amp = (scale * wood * hammer * (k === 1 ? 1.92 : 1.45)) / k ** 1.38 / (1 + (freq / 4300) ** 2)
+    const amp =
+      (scale * wood * hammer * (k === 1 ? 1.92 : 1.45)) / k ** 1.38 / (1 + (freq / 4300) ** 2)
     const decay = (0.53 + f / 535) * (0.88 + 0.138 * k ** 1.18) * (1 + 0.13 * rand())
     const step = (freq * size) / rate,
       split = step * (0.00064 + 0.00022 * rand())
@@ -95,7 +96,17 @@ export class Piano {
   constructor(ctx, output) {
     this.ctx = ctx
     this.master = ctx.createGain()
-    this.master.connect(output)
+    // Leave ordinary strikes linear. Round off only the peaks created
+    // when many strings and the room tail coincide in a loud chord.
+    const pad = ctx.createGain(),
+      peaks = ctx.createWaveShaper()
+    pad.gain.value = 0.25
+    peaks.curve = Float32Array.from({ length: 8193 }, (_, i) => {
+      const x = (i - 4096) / 1024
+      const excess = Math.abs(x) - 0.78
+      return excess <= 0 ? x : Math.sign(x) * (0.78 + 0.18 * Math.tanh(excess / 0.18))
+    })
+    this.master.connect(pad).connect(peaks).connect(output)
     this.room = ctx.createConvolver()
     this.room.buffer = hall(ctx)
     const wet = ctx.createGain()
@@ -153,9 +164,12 @@ export class Piano {
     src.start(t, offset)
     const release = (end) => {
       end = Math.max(t + 0.02, end)
-      env.gain.setTargetAtTime(0, end, 0.092)
-      src.stop(end + 0.68)
-      sample?.stop(end + 0.68)
+      // Wound bass strings settle more slowly. Let the undamped high
+      // treble ring through a short key release.
+      const damping = e.n >= 90 ? 0.19 : 0.055 + 0.065 * Math.max(0, (88 - e.n) / 67)
+      env.gain.setTargetAtTime(0, end, damping)
+      src.stop(end + damping * 7)
+      sample?.stop(end + damping * 7)
     }
     if (!manual) release(when + (e.pedal - e.at) / speed)
     const live = this.live

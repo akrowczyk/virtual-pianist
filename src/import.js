@@ -1,6 +1,6 @@
 import { parseMidi } from 'midi-file'
 import { unzipSync } from 'fflate'
-import { keyX } from './score.js'
+import { handSpan, keyX } from './score.js'
 import { readScore, ImportError } from './musicxml.js'
 
 const maxBytes = 16 * 1024 * 1024
@@ -166,6 +166,7 @@ function sustain(notes, changes, length) {
   }
   const cursors = new Map()
   for (const note of [...notes].sort((a, b) => a.end - b.end)) {
+    if (note.releaseAtJump) continue
     const ranges = intervals.get(note.channel)
     if (!ranges) continue
     let i = cursors.get(note.channel) || 0
@@ -175,55 +176,77 @@ function sustain(notes, changes, length) {
   }
 }
 
-// Pick a split for each onset. A printed staff or a two-track MIDI is a
-// preference, not an instruction to stretch a hand across the keyboard.
+// Keep the least costly path into each possible split of the next chord.
+// A hand that will be needed in the bass can start moving while the other
+// finishes a treble run, even when that run is printed on the lower staff.
 function distribute(events) {
-  const centers = [17, 28],
-    last = [-10, -10]
+  let paths = [
+    {
+      cost: 0,
+      hands: [
+        { x: 17, at: -10 },
+        { x: 28, at: -10 },
+      ],
+    },
+  ]
   for (let i = 0; i < events.length; ) {
     let j = i + 1
-    while (j < events.length && events[j].at - events[i].at <= 0.02) j++
+    const at = events[i].at
+    while (j < events.length && events[j].at - at <= 0.02) j++
     const chord = events.slice(i, j).sort((a, b) => a.x - b.x)
-    let best = Infinity,
-      split = 0
+    const choices = []
     for (let k = 0; k <= chord.length; k++) {
-      let cost = 0
+      let cost = 0,
+        excess = 0
+      const active = []
       for (const hand of [0, 1]) {
         const a = hand ? k : 0,
           b = hand ? chord.length : k
         if (a === b) continue
         const width = chord[b - 1].x - chord[a].x
-        const center = (chord[a].x + chord[b - 1].x) / 2
-        const travel = Math.abs(center - centers[hand])
-        cost += 1.8 + 100 * (Math.max(0, b - a - 5) ** 2 + Math.max(0, width - 7) ** 2)
-        cost +=
-          0.2 * Math.max(0, width - 4) ** 2 +
-          (0.24 * travel) / Math.max(0.23, chord[0].at - last[hand])
+        active[hand] = { x: (chord[a].x + chord[b - 1].x) / 2, at }
+        excess += Math.max(0, b - a - 5) ** 2 + Math.max(0, width - handSpan) ** 2
+        cost += 1.8 + 0.2 * Math.max(0, width - 4) ** 2
         for (let u = a; u < b; u++) {
           const e = chord[u]
           if (e.hint != null && e.hint !== hand) cost += 8
           cost += Math.max(0, hand ? 58 - e.n : e.n - 62) * 0.2
         }
       }
-      if (cost < best) {
-        best = cost
-        split = k
+      // Always choose a physically playable split when one exists.
+      cost += 100 * excess
+      if (k && k < chord.length) cost += 5 * Math.max(0, 2 - chord[k].x + chord[k - 1].x) ** 2
+      let best
+      for (const prev of paths) {
+        const hands = prev.hands.map((last, h) => active[h] || last)
+        let score = prev.cost + cost
+        for (const [h, last] of prev.hands.entries()) {
+          if (!active[h]) continue
+          const travel = Math.abs(hands[h].x - last.x)
+          const dt = Math.max(0.1, at - last.at)
+          score +=
+            (0.24 * travel) / Math.max(0.23, dt) + 0.12 * Math.max(0, travel - 4 - 23 * dt) ** 2
+        }
+        const gap = hands[1].x - hands[0].x
+        const lag = Math.abs(hands[0].at - hands[1].at)
+        score += Math.max(0, 1 - lag / 0.46) * 2 * Math.max(0, 2 - gap) ** 2
+        if (!best || score < best.cost)
+          best = { hands, cost: score, prev, k, chord, playable: excess === 0 }
       }
+      choices.push(best)
     }
+    const playable = choices.filter((c) => c.playable)
+    paths = playable.length ? playable : choices
+    i = j
+  }
+  for (let path = paths.reduce((a, b) => (a.cost < b.cost ? a : b)); path.prev; path = path.prev) {
+    const { chord, k } = path
     const level = Math.min(1, (4 / chord.length) ** 0.36)
-    chord.forEach((e, k) => {
-      // Balance dense chords at the output without softening the hammer attack.
+    chord.forEach((e, index) => {
       if (level < 1) e.balance = level
-      e.hand = Number(k >= split)
+      e.hand = Number(index >= k)
       delete e.hint
     })
-    for (const h of [0, 1]) {
-      const part = h ? chord.slice(split) : chord.slice(0, split)
-      if (!part.length) continue
-      centers[h] = (part[0].x + part.at(-1).x) / 2
-      last[h] = part[0].at
-    }
-    i = j
   }
 }
 
@@ -274,12 +297,15 @@ function convert(data, filename) {
   distribute(events)
   const timeline = (items) => items.sort(byTime).map((m) => ({ ...m, at: seconds(m.at) + offset }))
   return {
+    warnings: data.warnings || [],
+    sections: timeline(data.sections || []),
     measures: timeline(data.measures),
     tempos: timeline(tempos),
     title: title || filename.replace(/\.[^.]+$/, '') || 'Untitled',
     composer,
     format,
     events,
+    scoreEnd: seconds(length) + offset,
     duration: end + 2.35,
     imported: true,
     omitted: notes.length - playable.length,

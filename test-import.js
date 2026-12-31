@@ -1,3 +1,6 @@
+import { handPoses } from './src/hands.js'
+import { black } from './src/score.js'
+import { perform } from './src/performance.js'
 import { chromium } from 'playwright-core'
 import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
@@ -148,6 +151,50 @@ try {
   }
   assert.equal(falling[0].v, 0.72)
   assert.equal(studyPiece.events.at(-1).v, 0.35)
+  // A split measure changes meter and tempo partway through a voice.
+  // The continuation moves to the other staff without a second attack.
+  const split = await read(
+    'split.xml',
+    xml(`
+    <measure number="7">${attr(4, 4)}<sound tempo="60"/>${run(8)}</measure>
+    <measure number="8">${note('C4', '<tie type="start"/>', 1, 0.5)}
+    ${attr(6, 8)}<attributes><clef number="2"><sign>G</sign><line>2</line></clef></attributes>
+    <sound tempo="120"/>${note('C4', '<tie type="stop"/>', 2, 0.5)}${note('D4', '', 2, 0.5)}
+    <backup><duration>6</duration></backup>${note('A2', '', 2, 1.5)}
+    </measure><measure number="9">${run(6)}</measure>
+    <measure number="10"><attributes><transpose number="2"><chromatic>-2</chromatic></transpose></attributes>
+    ${note('G4')}${note('C3', '<chord/>', 2)}</measure>`),
+  )
+  assert.deepEqual(
+    split.measures.map((m) => [m.number, m.meter, +m.at.toFixed(3)]),
+    [
+      ['7', '4/4', 0.1],
+      ['8', '4/4', 4.1],
+      ['8', '6/8', 4.6],
+      ['9', '6/8', 5.1],
+      ['10', '6/8', 6.6],
+    ],
+  )
+  assert.deepEqual(
+    split.events.slice(8, 11).map((e) => e.n),
+    [60, 45, 62],
+  )
+  assert.equal(split.events[8].dur, 0.75 * 0.965)
+  assert.deepEqual(
+    split.events.slice(-2).map((e) => e.n),
+    [67, 46],
+  )
+  const shaped = perform(studyPiece)
+  assert.equal(shaped.duration, studyPiece.duration)
+  assert.deepEqual(shaped.measures, studyPiece.measures)
+  assert.equal(shaped.events[0].at, studyPiece.events[0].at)
+  assert.ok(shaped.events.some((e, i) => Math.abs(e.at - studyPiece.events[i].at) > 0.002))
+  assert.ok(
+    shaped.events.every(
+      (e, i) => e.dur > 0 && e.pedal >= e.at + e.dur && (!i || e.at >= shaped.events[i - 1].at),
+    ),
+  )
+  assert.ok(shaped.events[2].v > shaped.events[1].v)
   const separate = await read(
     'staves.xml',
     xml(`<measure>${attr(2, 4)}${dyn('p')}${run(2)}
@@ -184,6 +231,49 @@ try {
   assert.ok(held.events[11].at - held.events[10].at > 0.56)
   assert.equal(held.tempos.at(-1).bpm, 60)
   assert.ok(Math.abs(held.events.at(-1).at - held.events.at(-2).at - 0.5) < 1e-7)
+  // Test the positions used by the renderer, after wrist separation.
+  // Include a close accidental, overlapping registers and a fast return
+  // to the bass. The first displayed frame can fall after the exact onset.
+  const contacts = await read(
+    'contact.musicxml',
+    xml(
+      '<measure><attributes><divisions>4</divisions><staves>2</staves></attributes><sound tempo="90"/>' +
+        note('D5', '', 1, 0.25) +
+        note('E5', '<chord/>', 1, 0.25).replace('</step>', '</step><alter>-1</alter>') +
+        note('C5', '', 1, 0.25) +
+        note('B4', '<chord/>', 2, 0.25) +
+        note('C6', '', 2, 0.25) +
+        note('C5', '', 1, 0.25) +
+        note('D6', '', 2, 0.25) +
+        note('E6', '', 2, 0.25) +
+        note('C6', '', 2, 0.25) +
+        note('C7', '<chord/>', 2, 0.25) +
+        note('C2', '', 1, 0.25) +
+        note('A5', '', 2, 0.25) +
+        '</measure>',
+    ),
+  )
+  for (const track of [contacts, perform(contacts)]) {
+    for (const e of track.events) {
+      for (const at of [e.at, Math.ceil(e.at * 30) / 30]) {
+        const hand = handPoses(track, at, 3, 6.32)[e.hand]
+        const finger = hand.shadow[1 + e.finger]
+        assert.ok(finger && finger[5] > 0.98, 'Finger must press on the attack frame')
+        assert.ok(
+          Math.abs(finger[0] + 3 - e.x) < 0.05,
+          'Wrist separation displaced an attacking finger',
+        )
+        assert.ok(finger[1] > 0 && finger[1] < 6.32 && (!black(e.n) || finger[1] > 6.32 * 0.348))
+        const tip = e.finger * 16 + 12
+        const worldX =
+          hand.offset + hand.dir * (hand.co * hand.joints[tip] + hand.si * hand.joints[tip + 1])
+        assert.ok(Math.abs(worldX + 3 - e.x) < 0.05, 'Rendered joint missed its key')
+      }
+    }
+    assert.equal(track.events[0].hand, track.events[1].hand)
+    assert.equal(Math.abs(track.events[0].finger - track.events[1].finger), 1)
+    assert.ok(!track.approximate)
+  }
   const parsed = await read('test.musicxml', score)
   assert.equal(parsed.title, 'Étude & <Test>')
   assert.equal(parsed.events.length, 4)
@@ -197,6 +287,7 @@ try {
     [64, 62, 64, 64],
   )
   const song = await read('pedal.mid', midi)
+  assert.equal(perform(song), song)
   assert.equal(song.measures[0].meter, '6/8')
   assert.equal(song.events[0].dur, 1.5)
   assert.equal(song.events[0].pedal, 2.1)
@@ -220,6 +311,12 @@ try {
     { timeout: 2500 },
   )
   await sample('import-score')
+  await page.click('#speed')
+  assert.equal(await page.locator('#expression').getAttribute('aria-pressed'), 'true')
+  await page.click('#expression')
+  await page.click('#speed')
+  assert.equal(await page.locator('#expression').getAttribute('aria-pressed'), 'false')
+  await page.click('#expression')
   await page.click('#play')
   await page.waitForTimeout(700)
   await page.click('#play')
@@ -308,6 +405,55 @@ try {
       await page.locator('#status').textContent(),
     )
   }
+  await page.setViewportSize({ width: 390, height: 844 })
+  const broken = xml(
+    `<measure number="12">${note('G4')}${dir('<words>D.S. al Coda</words>')}</measure>`,
+    'Missing sign',
+  )
+  await input.setInputFiles({
+    name: 'missing.xml',
+    mimeType: 'application/xml',
+    buffer: Buffer.from(broken),
+  })
+  await page.waitForSelector('#review', { timeout: 2500 })
+  assert.match(await page.textContent('#status'), /Bar 12.*Missing Segno/)
+  await sample('navigation-mobile')
+  await page.click('#review', { timeout: 3000 })
+  await page.waitForSelector('#warnings[open]')
+  assert.match(await page.textContent('#warningList'), /Bar 12.*Missing Segno/)
+  await sample('navigation-review')
+  await page.click('#warningList button')
+  assert.ok(await page.isHidden('#warnings'))
+  await page.click('#previous')
+  assert.ok(await page.isHidden('#review'))
+  const jumps = xml(
+    [
+      dir('<segno/>'),
+      dir('<words>To Coda</words>'),
+      dir('<words>D.S. al Coda</words>'),
+      '',
+      dir('<coda/>'),
+    ]
+      .map((d, i) => `<measure number="${i + 1}">${attr(1, 4)}${d}${note('D4')}</measure>`)
+      .join(''),
+    'Coda check',
+  )
+  await input.setInputFiles({
+    name: 'order.xml',
+    mimeType: 'application/xml',
+    buffer: Buffer.from(jumps),
+  })
+  await page.waitForSelector('#review.valid')
+  await page.click('#review')
+  assert.equal(await page.locator('#sections button').count(), 3)
+  await sample('navigation-order')
+  await page.locator('#sections button').last().click()
+  await page.waitForFunction(
+    () => document.querySelector('.instrument').textContent.includes('Bar 5'),
+    null,
+    { timeout: 2500 },
+  )
+  assert.ok(Math.abs(Number(await page.locator('#seek').inputValue()) - 3.225) < 0.011)
   assert.deepEqual(errors, [])
   console.log(
     'Verified local MusicXML, MXL and MIDI import, repeats, timing, drop, playback and error recovery.',

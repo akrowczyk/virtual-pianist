@@ -27,13 +27,17 @@ Drop a file onto the piano or choose **Import score**. Imported pieces appear in
 
 | Format | What the player reads | Setup |
 | --- | --- | --- |
-| MusicXML · `.musicxml`, `.xml`, `.mxl` | Parts, voices, meter changes, dynamics, articulations, ties, sustain and simple repeats | Open `index.html` |
+| MusicXML · `.musicxml`, `.xml`, `.mxl` | Parts, voices, meter changes, dynamics, articulations, ties, sustain, repeats, D.C., D.S., Coda and Fine | Open `index.html` |
 | MIDI · `.mid`, `.midi` | Type 0 and 1 files, tempo, note velocities and sustain. Skips channel 10 percussion. | Open `index.html` |
 | PDF or image · PNG, JPEG, HEIC, WebP, TIFF | Printed notation converted to MusicXML by Audiveris | [Local macOS helper](#read-a-pdf-or-photo-on-macos) |
+
+For scores with repeats or jumps, click **[Playback order](docs/playback.md#playback-order)** under the title to see the route and jump to a section. A warning appears if the player cannot identify a destination. Try the [Coda exercise](examples/coda.musicxml) and follow bars **1–6 → 2–4 → 7–8**.
 
 For the closest match to the written score, export **MusicXML** from your notation editor. Use **MIDI** to hear the timing and touch of a recorded performance. The [playback guide](docs/playback.md) explains how the player interprets markings and where it approximates them.
 
 ## Controls
+
+Open **1×** and toggle **Expressive** to compare performances. It's on by default. For sheet music, the player brings out the top line and lets the timing breathe within each bar. Turn it off for the written timing and dynamics. MIDI files keep their recorded timing and touch.
 
 Click, tap or drag across the keys to play along. The animated hands follow the score. Move the pointer or tap to bring back the controls during playback.
 
@@ -105,9 +109,9 @@ Edit the source and run `npm run build` to regenerate the standalone `index.html
 | Component | Where to look |
 | --- | --- |
 | Playback and interface | [app.js](src/app.js), [page.html](src/page.html), [style.css](src/style.css) |
-| Score conversion | [import.js](src/import.js), [musicxml.js](src/musicxml.js), [expression.js](src/expression.js), [tempo.js](src/tempo.js) |
+| Score conversion | [import.js](src/import.js), [musicxml.js](src/musicxml.js), [navigation.js](src/navigation.js), [expression.js](src/expression.js), [tempo.js](src/tempo.js), [performance.js](src/performance.js) |
 | Sound and visuals | [piano.js](src/piano.js), [stage.js](src/stage.js), [hands.js](src/hands.js) |
-| Printed music | [server.js](server.js), [recognize.js](recognize.js), [score-pdf.js](score-pdf.js) |
+| Printed music | [server.js](server.js), [recognize.js](recognize.js), [score-pdf.js](score-pdf.js), [reconcile.js](reconcile.js) |
 | Built-in performances | [score.js](src/score.js), [classical.js](src/classical.js) |
 | Video export | [render.js](render.js) |
 

@@ -91,6 +91,8 @@ const pitch = (s) =>
   12 * (+s.at(-1) + 1) +
   { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 10 }[s[0]] +
   (s.includes('#') ? 1 : 0)
+// Hand span measured in white key widths, including a little clearance for an octave.
+export const handSpan = 7.1
 export const black = (n) => [1, 3, 6, 8, 10].includes(n % 12)
 export const whites = Array.from({ length: 88 }, (_, i) => 21 + i).filter((n) => !black(n))
 export function keyX(n) {

@@ -30,12 +30,15 @@ try {
   import {pieces} from './src/score.js'
   import {Piano,ready} from './src/piano.js'
   import {Stage} from './src/stage.js'
+  import {perform} from './src/performance.js'
   import {importScore} from './src/import.js'
   const stage=new Stage()
   let piece=pieces[${index}]
   window.loadFile=async()=>{
     const file=document.querySelector('input').files[0]
     if(file)piece=await importScore(file)
+    for (const warning of piece.warnings||[]) console.warn(warning)
+    piece=perform(piece)
     return piece.duration
   }
   if(!stage.showHands)throw new Error('WebGL 2 is required for hand animation')

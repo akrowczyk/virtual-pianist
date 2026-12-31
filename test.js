@@ -139,6 +139,11 @@ for (const piece of pieces) {
           'Opposing fingertips overlap',
         )
     for (const { joints } of hands) {
+      const pinky = Math.atan2(joints[68] - joints[64], joints[69] - joints[65])
+      assert.ok(
+        pinky >= -0.29 && pinky <= 0.66,
+        'Pinky splayed in ' + piece.title + ' at ' + frame / 60,
+      )
       for (let f = 0; f < 5; f++) {
         const start = f * 16
         const reach = Math.hypot(

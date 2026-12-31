@@ -5,6 +5,11 @@ export function performanceTempos(bars) {
     base = current,
     first
   for (const bar of bars) {
+    if (bar.restore != null) {
+      current = bars[bar.restore].initialTempo
+      base = bars[bar.restore].initialBase
+    }
+    bar.initialBase = base
     bar.initialTempo = current
     const written = bar.tempos.sort((a, b) => a.at - b.at)
     bar.tempos = []

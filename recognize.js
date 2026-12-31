@@ -7,7 +7,9 @@ import { join, resolve } from 'node:path'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { PDFDocument } from 'pdf-lib'
-import { graphicCover, hasMusicFont, stripFingerings } from './score-pdf.js'
+import { graphicCover, hasMusicFont, staffLayout, stripFingerings } from './score-pdf.js'
+import { reconcile } from './reconcile.js'
+import { checkScanTiming } from './scan-timing.js'
 const run = promisify(execFile)
 const local = join(import.meta.dirname, '.tools')
 const engine =
@@ -59,13 +61,15 @@ async function selectPdf(bytes, pages, progress) {
     selected.shift()
     progress('Skipping cover page')
   }
+  const layouts = []
   let removed = 0
   for (const p of await output.copyPages(doc, selected)) {
     output.addPage(p)
     removed += stripFingerings(p)
+    layouts.push(staffLayout(p))
   }
   if (removed) progress('Separating finger numbers from rhythms')
-  return { data: await output.save(), count: selected.length }
+  return { data: await output.save(), count: selected.length, layouts }
 }
 
 function transcribe(input, dir, count, signal, progress) {
@@ -136,11 +140,13 @@ export async function recognize(bytes, kind, pages = '', signal, progress = () =
     await mkdir(config, { recursive: true })
     if (existsSync(langs)) await symlink(langs, join(config, 'tessdata'))
     let input,
+      layouts,
       count = 1
     if (kind === 'pdf') {
       const pdf = await selectPdf(bytes, pages, progress)
       input = join(dir, 'score.pdf')
       count = pdf.count
+      layouts = pdf.layouts
       await writeFile(input, pdf.data)
     } else {
       if (!/^(png|jpe?g|heic|webp|tiff?)$/.test(kind))
@@ -162,7 +168,23 @@ export async function recognize(bytes, kind, pages = '', signal, progress = () =
       .filter((f) => f.endsWith('.mxl'))
       .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
     if (!files.length) throw new ScanError('No printed notes found. Try a straight, well-lit scan.')
-    return await Promise.all(files.map((f) => readFile(resolve(dir, f))))
+    const scores = await Promise.all(files.map((f) => readFile(resolve(dir, f))))
+    if (layouts?.length && layouts.every((p) => !p?.length)) {
+      try {
+        const project = await readFile(join(dir, 'score.omr')).catch(() => null)
+        return checkScanTiming(scores, project, progress)
+      } catch {
+        progress('Using the original optical reading')
+      }
+    }
+    if (layouts && scores.length === 1) {
+      try {
+        scores[0] = reconcile(scores[0], layouts, progress)
+      } catch {
+        progress('Using the original optical reading')
+      }
+    }
+    return scores
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

@@ -2,6 +2,7 @@ import { scan, printed, saveScore } from './scan.js'
 import { importScore } from './import.js'
 import { pieces } from './score.js'
 import { Stage } from './stage.js'
+import { perform } from './performance.js'
 import { Piano } from './piano.js'
 const $ = (id) => document.getElementById(id)
 const stage = new Stage(),
@@ -11,6 +12,8 @@ const play = $('play'),
   seek = $('seek'),
   body = document.body
 let piece = pieces[0],
+  expressive = true,
+  played = perform(piece),
   piano,
   ctx,
   playing = false,
@@ -50,8 +53,8 @@ function schedule() {
     setPosition(loop ? 0 : piece.duration, loop)
     return
   }
-  while (cursor < piece.events.length && piece.events[cursor].at < t + 0.22 * speed) {
-    const e = piece.events[cursor++]
+  while (cursor < played.events.length && played.events[cursor].at < t + 0.22 * speed) {
+    const e = played.events[cursor++]
     if (e.pedal > t) piano.play(e, origin + (e.at - position) / speed, speed)
   }
 }
@@ -91,10 +94,10 @@ function currentMark(list, t) {
 }
 function updateMarkings(t) {
   if (!piece.imported) return
-  const at = Math.max(t, piece.events[0].at)
+  const at = Math.max(t, played.events[0].at)
   const bar = currentMark(piece.measures, at)
   const tempo = currentMark(piece.tempos, at)
-  const note = currentMark(piece.events, at)
+  const note = currentMark(played.events, at)
   const info = [
     bar?.number && 'Bar ' + bar.number,
     bar?.meter,
@@ -108,9 +111,43 @@ function updateMarkings(t) {
 }
 function choose(i, running = playing) {
   piece = pieces[(i + pieces.length) % pieces.length]
+  played = expressive ? perform(piece) : piece
+  $('expression').hidden = piece.format === 'MIDI'
   $('name').textContent = piece.title
   $('name').title = piece.title
   $('saveScore').hidden = !piece.scan
+  const warnings = piece.warnings || []
+  const order = piece.sections || []
+  $('review').hidden = !warnings.length && order.length < 2
+  $('review').classList.toggle('valid', !warnings.length)
+  $('warningHelp').hidden = $('warningList').hidden = !warnings.length
+  $('reviewCount').textContent = !warnings.length
+    ? 'Playback order'
+    : 'Review ' + warnings.length + (warnings.length === 1 ? ' score warning' : ' score warnings')
+  const starts = new Map()
+  if (warnings.length) {
+    for (const m of piece.measures) if (!starts.has(m.number)) starts.set(m.number, m.at)
+  }
+  $('warningTitle').textContent = warnings.length ? 'Score review' : 'Playback order'
+  $('warningList').replaceChildren(
+    ...warnings.map((message) => {
+      const item = document.createElement('li')
+      const at = starts.get(message.match(/^Bar (.+?) — /)?.[1])
+      if (at == null) item.textContent = message
+      else {
+        const link = document.createElement('button')
+        link.type = 'button'
+        link.textContent = message
+        link.title = 'Go to ' + format(Math.max(0, at))
+        link.onclick = () => {
+          $('warnings').close()
+          setPosition(Math.max(0, at))
+        }
+        item.append(link)
+      }
+      return item
+    }),
+  )
   subtitle.classList.toggle('markings', piece.imported === true)
   subtitle.textContent = piece.composer || piece.format || 'Concert Grand'
   subtitle.title = [piece.composer, piece.format].filter(Boolean).join(' · ')
@@ -168,7 +205,9 @@ function pieceLabel(p) {
   title.title = p.title
   if (p.composer || p.format) {
     const sub = document.createElement('small')
-    sub.textContent = [p.composer, p.format].filter(Boolean).join(' · ')
+    sub.textContent = [p.warnings?.length ? 'Review score' : '', p.composer, p.format]
+      .filter(Boolean)
+      .join(' · ')
     title.append(sub)
   }
   const duration = document.createElement('span')
@@ -222,20 +261,57 @@ async function openFiles(files) {
           ? count + ' scores added'
           : piece.format +
             ' · ' +
-            piece.events.length.toLocaleString() +
-            (piece.events.length === 1 ? ' note' : ' notes')
-      announce(
-        info +
-          (piece.scan ? ' · Check playback for recognition errors.' : ' · Press Play') +
-          (issues.length ? ' — ' + issues[0] : ''),
-        !!issues.length,
-      )
+            played.events.length.toLocaleString() +
+            (played.events.length === 1 ? ' note' : ' notes')
+      const flagged = pieces.slice(start).filter((p) => p.warnings.length)
+      if (flagged.length) {
+        const score = flagged[0]
+        const prefix = count > 1 ? score.title + ' · ' : ''
+        announce(prefix + score.warnings[0] + (issues.length ? ' — ' + issues[0] : ''), true)
+      } else
+        announce(
+          info +
+            (piece.scan ? ' · Check playback for recognition errors.' : ' · Press Play') +
+            (issues.length ? ' — ' + issues[0] : ''),
+          !!issues.length,
+        )
     } else if (issues.length) announce(issues[0], true)
   } finally {
     loading = false
     $('import').disabled = false
     wake()
   }
+}
+$('review').onclick = () => {
+  closeMenu()
+  $('status').hidden = true
+  const order = piece.sections || []
+  const selected = currentMark(order, Math.max(clock(), order[0]?.at ?? 0))
+  const container = $('sections')
+  container.replaceChildren()
+  if (order.length > 1)
+    for (const section of order) {
+      const row = document.createElement('button')
+      row.type = 'button'
+      const bars =
+        section.from === section.to
+          ? 'Bar ' + section.from
+          : 'Bars ' + section.from + '–' + section.to
+      row.textContent = section.via + ' · ' + bars
+      const time = document.createElement('time')
+      time.textContent = format(Math.max(0, section.at))
+      row.append(time)
+      if (section === selected) row.setAttribute('aria-current', 'true')
+      row.onclick = () => {
+        $('warnings').close()
+        setPosition(Math.max(0, section.at))
+      }
+      container.append(row)
+    }
+  $('warningList').scrollTop = 0
+  $('warnings').showModal()
+  if (!piece.warnings.length)
+    container.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
 }
 $('saveScore').onclick = () => saveScore(piece.scan)
 $('import').onclick = () => $('files').click()
@@ -266,15 +342,24 @@ $('status').onclick = () => ($('status').hidden = true)
 const rates = [0.5, 0.75, 1, 1.25, 1.5, 2]
 dropdown(
   'speeds',
-  rates.map((n) => n + '×'),
-  (i) => rates[i] === speed,
+  [...rates.map((n) => n + '×'), 'Expressive'],
+  (i) => (i === rates.length ? expressive : rates[i] === speed),
   (i) => {
     const t = clock()
+    if (i === rates.length) {
+      expressive = !expressive
+      played = expressive ? perform(piece) : piece
+      setPosition(t)
+      return
+    }
     speed = rates[i]
     $('speed').textContent = speed + '×'
     setPosition(t)
   },
 )
+const expression = $('speeds').lastElementChild
+expression.id = 'expression'
+expression.title = 'Shape timing and touch during playback'
 play.onclick = toggle
 $('previous').onclick = () => choose(pieces.indexOf(piece) - 1)
 $('next').onclick = () => choose(pieces.indexOf(piece) + 1)
@@ -316,7 +401,7 @@ document.onfullscreenchange = () => {
     )
 }
 document.addEventListener('keydown', (e) => {
-  if ($('scan').open || e.ctrlKey || e.altKey || e.metaKey) return
+  if ($('scan').open || $('warnings').open || e.ctrlKey || e.altKey || e.metaKey) return
   wake()
   if (e.key === 'Escape') return closeMenu()
   if (e.key === ' ' && e.target.closest('.menu')) return
@@ -389,7 +474,7 @@ function tick(now) {
   updateMarkings(t)
   seek.setAttribute('aria-valuetext', format(t))
   const at = preview ? 0.164 : t
-  stage.frame(piece, at, playing ? t : live.size ? now / 1000 : at, live.values())
+  stage.frame(played, at, playing ? t : live.size ? now / 1000 : at, live.values())
   dirty = false
 }
 requestAnimationFrame(tick)

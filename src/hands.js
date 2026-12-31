@@ -1,5 +1,5 @@
 import mesh from './hand.json' with { type: 'json' }
-import { black } from './score.js'
+import { black, handSpan } from './score.js'
 const clamp = (x) => Math.max(0, Math.min(1, x))
 const smooth = (x) => clamp(x) ** 2 * (3 - 2 * clamp(x))
 const lerp = (a, b, x) => a + (b - a) * x
@@ -8,6 +8,7 @@ const palm = mesh.bind.map((f) => f[0][0])
 const height = [0.555, 1.91, 2.18, 1.78, 1.16]
 const radii = [0.403, 0.335, 0.342, 0.316, 0.269]
 const choreography = new WeakMap()
+const contactTime = 0.038
 // Lower bound in the time-sorted score or its wrist path.
 function lowerBound(events, t) {
   let lo = 0,
@@ -49,9 +50,24 @@ function fingering(piece, hand) {
     // A many-part score can demand more than five fingers or an
     // impossible span. Simplify the pose only, leaving every strike audible.
     if (piece.imported) {
-      while (notes.length > 5 || Math.abs(notes.at(-1).x - notes[0].x) > 7.1) {
+      while (notes.length > 5 || Math.abs(notes.at(-1).x - notes[0].x) > handSpan) {
         notes.splice(notes.length > 5 ? Math.floor(notes.length / 2) : 0, 1)
         piece.approximate = true
+      }
+    }
+    // Estimate where the other wrist needs room, including the few
+    // milliseconds of stagger between hands in expressive playback.
+    let boundary = -Infinity
+    if (piece.imported) {
+      const events = piece.events
+      for (
+        let i = lowerBound(events, g.at - 0.06);
+        i < events.length && events[i].at < g.at + 0.06;
+        i++
+      ) {
+        const other = events[i]
+        if (other.hand !== hand)
+          boundary = Math.max(boundary, ((other.x + notes[0].x) * dir) / 2 + 2.35)
       }
     }
     const options = []
@@ -64,7 +80,12 @@ function fingering(piece, hand) {
         if (j) {
           const width = dir * (notes[j].x - notes[0].x)
           if (width >= 4 && j === notes.length - 1 && (fingers[0] !== 0 || f !== 4)) continue
-          if (width < (f - fingers[0]) * 0.64) continue
+          // Adjacent black and white pads can be closer in X because
+          // they land at different depths. Keep adjacent fingers together.
+          const gap = Math.abs(notes[j].x - notes[j - 1].x)
+          if (piece.imported && gap < 0.7) {
+            if (f !== fingers[j - 1] + 1) continue
+          } else if (width < (f - fingers[0]) * 0.64) continue
         }
         assign([...fingers, f], f + 1)
       }
@@ -90,6 +111,7 @@ function fingering(piece, hand) {
           (black(n.n) && (finger === 0 || finger === 4) ? 50 : 0)
         )
       }, 0)
+      cost += 48 * Math.max(0, boundary - x) ** 2
       // Leave space for the opposite thumb in the common register.
       const separation = piece.composer || piece.imported ? 0.065 : 1.18
       cost += separation * Math.max(0, (hand ? 27 : -22) - x) ** 2
@@ -143,22 +165,30 @@ function fingering(piece, hand) {
   for (const [i, g] of groups.entries()) {
     const prev = groups[i - 1] || g,
       next = groups[i + 1] || g
-    g.attack = prev === g ? 0.093 : Math.min(0.093, (g.at - prev.at) * 0.63)
+    // A stronger attack starts higher and closes the last gap faster.
+    g.weight = smooth((Math.max(...g.notes.map((e) => e.v)) - 0.28) / 0.6)
+    g.attack = Math.min(0.112 - 0.036 * g.weight, prev === g ? Infinity : (g.at - prev.at) * 0.63)
     const interval = next.at - g.at
+    g.lastOnset = Math.max(...g.notes.map((e) => e.at))
     const glide = Math.min(0.303 + Math.abs(next.x - g.x) * 0.029, interval * 0.842)
     g.release =
       next === g ? Infinity : Math.max(0.026, interval - glide, Math.min(0.16, interval * 0.54))
     const finger = g.notes[0].finger
     const reachLimit = finger === 4 ? 0.103 : finger === 0 ? 0.14 : 0.42
     const shift = Math.max(-reachLimit, Math.min(reachLimit, 0.24 * (prev.x + next.x - 2 * g.x)))
-    g.center = g.x + shift
+    // Set the wrist under the outer notes before bending the fingers.
+    // On octaves let the opposing thumb take more of the stretch.
+    const outer = g.targets[4]
+    const width = Math.abs(g.notes[0].x - g.notes.at(-1).x)
+    g.open = outer.active * smooth((width - 3.5) / 2.9)
+    const move = outer.active ? Math.max(shift, outer.x - (2.06 + 0.37 * g.open)) : shift
+    g.center = g.x + move
     g.lift =
       0.13 * prev.y + 0.64 * g.y + 0.14 * next.y + (g.notes.some((e) => black(e.n)) ? 0.29 : 0)
     // Move into the keyboard on a wide stretch, especially when a
     // thumb needs to clear the front edge of a raised key.
-    const width = Math.abs(g.notes[0].x - g.notes.at(-1).x)
     if (g.targets[0].active) {
-      g.lift += g.targets[0].z ? 0.98 : Math.max(0, width - 4.5) * 0.458
+      g.lift += g.targets[0].z ? 0.98 + 1.65 * g.open : Math.max(0, width - 4.5) * 0.458
     }
     if (g.shared) g.lift += 1.05
     if (
@@ -171,7 +201,7 @@ function fingering(piece, hand) {
     let focus = 0
     for (const [f, target] of g.targets.entries()) {
       if (target.active) {
-        target.x -= shift
+        target.x -= move
         focus += (target.x - palm[f]) * 0.3
       }
     }
@@ -248,7 +278,8 @@ function chain(out, f, start, tip, press) {
   const scale = d / Math.hypot(reach, drop)
   const kx = dx / Math.max(1e-6, h),
     ky = dy / Math.max(1e-6, h)
-  const arc = (f - 2.2) * 0.037 - 0.014 + (0.043 - 0.028 * press) * (f > 2 ? 1 : -1)
+  const arc =
+    f === 4 ? 0.023 : (f - 2.2) * 0.037 - 0.014 + (0.043 - 0.028 * press) * (f > 2 ? 1 : -1)
   add(x, y, z, 1.16)
   let along = A * Math.cos(a) * scale,
     up = A * Math.sin(a) * scale
@@ -268,8 +299,15 @@ export function pose(piece, hand, t, origin, depth) {
     next = groups[Math.min(i, groups.length - 1)]
   const span = next.at - prev.at
   const travel = next.center - prev.center
-  const move =
-    prev.velocity || next.velocity ? span : Math.min(0.303 + Math.abs(travel) * 0.029, span * 0.842)
+  // Keep contact through the first displayed frame, even at 30 fps.
+  // Reserve enough time for the wrist to move on very short ornaments.
+  const settle = Math.min(contactTime + (prev.lastOnset - prev.at), span * 0.58)
+  const move = Math.min(
+    span - settle,
+    prev.velocity || next.velocity
+      ? span
+      : Math.min(0.303 + Math.abs(travel) * 0.029, span * 0.842),
+  )
   const phase = clamp((t - next.at + move) / Math.max(0.01, move))
   const s = smooth(phase)
   const tangent = phase * (1 - phase) * move * (prev.velocity * (1 - phase) - next.velocity * phase)
@@ -279,8 +317,12 @@ export function pose(piece, hand, t, origin, depth) {
   // Aim from each elbow toward the playing position. On a leap the
   // hand turns in advance of the arm and rolls onto the striking finger.
   const angleFor = (g) =>
-    Math.atan((g.center - (hand ? 31 : -18.2)) * 0.03) + 0.019 * (g.notes[0].finger - 2)
-  const yaw = lerp(angleFor(prev), angleFor(next), s) + 0.044 * lead * Math.sign(travel)
+    (1 - g.open * 0.98) *
+    (Math.atan((g.center - (hand ? 31 : -18.2)) * 0.03) + 0.019 * (g.notes[0].finger - 2))
+  const yaw = Math.min(
+    0.43,
+    Math.max(-0.43, lerp(angleFor(prev), angleFor(next), s) + 0.044 * lead * Math.sign(travel)),
+  )
   const co = Math.cos(yaw),
     si = Math.sin(yaw)
   const roll =
@@ -289,15 +331,22 @@ export function pose(piece, hand, t, origin, depth) {
   const thumbPress = lerp(prev.targets[0].active, next.targets[0].active, s)
   const deepChord = lerp(prev.targets[0].z, next.targets[0].z, s)
   const outside = lerp(prev.targets[4].active, next.targets[4].active, s)
+  const open = lerp(prev.open, next.open, s)
   const by =
     -0.603 +
     (piece.composer || piece.imported ? 0.165 : 0) * thumbPress +
     lerp(prev.lift, next.lift, s) -
+    0.47 * open -
     1.49 * si * thumbPress +
     Math.max(0, 1.3 * si + 0.048) * outside -
     0.125 * outside * thumbPress +
     0.071 * Math.sin(2.83 * t + hand)
-  const bz = 1.54 + 0.054 * Math.cos(3 * t + hand) + 0.138 * lead + 0.039 * leap
+  // Let the wrist absorb the strike, then rebound in preparation for
+  // the next one. This motion follows the score even when seeking.
+  const weight = lerp(prev.weight, next.weight, s)
+  const rebound = (0.035 + 0.088 * weight) * leap - 0.052 * weight
+  const bz =
+    1.54 + rebound - 0.13 * open + 0.054 * Math.cos(3 * t + hand) + 0.138 * lead + 0.039 * leap
   const world = (x, y) => [offset + (co * x + si * y) * dir, by + co * y - si * x]
   const joints = [],
     shadow = [world(0, -1.2)],
@@ -317,7 +366,7 @@ export function pose(piece, hand, t, origin, depth) {
       const end = Math.min(e.dur, Math.max(0.026, g.release - (e.at - g.at)))
       const press =
         smooth((dt + g.attack) / g.attack) *
-        smooth((end + 0.062 - dt) / Math.min(0.09, end + 0.062))
+        smooth((end + 0.062 - dt) / Math.min(0.09, end + 0.062 - contactTime))
       if (press > down) {
         down = press
         // Keep the contacting pad on its key while the wrist begins to
@@ -369,7 +418,7 @@ export function pose(piece, hand, t, origin, depth) {
       sharp * 0.635 +
       rest * 0.63 * smooth((ty - depth * 0.323) / 0.39) +
       radii[f] * 0.78 +
-      (0.363 + 0.119 * Math.sin(t * 3.75 + f * 1.52) + 0.22 * lead) * (1 - down) -
+      (0.305 + 0.134 * weight + 0.067 * Math.sin(t * 3.75 + f * 1.52) + 0.22 * lead) * (1 - down) -
       0.093 * down
     // Project the target into a forward-facing reach envelope BEFORE
     // solving the phalanges. An idle fingertip must never fold back
@@ -404,6 +453,19 @@ export function pose(piece, hand, t, origin, depth) {
     const advance = [1.65, 1.49, 1.66, 1.51, 0.77][f]
     const maxSide = Math.sqrt(Math.max(0.01, maxReach ** 2 - dz2 - advance ** 2))
     wx = baseX + Math.min(maxSide, Math.max(-maxSide, wx - baseX))
+    if (f === 4) {
+      // Bound pinky abduction in the palm frame. Advance the pad first,
+      // relaxing lateral extension only if it would exceed full reach.
+      const angle = yaw + 0.61
+      const radius = Math.sqrt(Math.max(0, maxReach ** 2 - dz2))
+      wx =
+        baseX +
+        Math.max(radius * Math.sin(yaw - 0.26), Math.min(radius * Math.sin(angle), wx - baseX))
+      const side = wx - baseX
+      const required =
+        side >= 0 ? side / Math.tan(angle) : side / Math.tan(Math.min(-0.01, yaw - 0.26))
+      ty = Math.max(ty, baseY + required)
+    }
     const perp2 = (wx - baseX) ** 2 + dz2
     const near = baseY + Math.sqrt(Math.max(advance ** 2, minReach ** 2 - perp2))
     const far = baseY + Math.sqrt(Math.max(0.01, maxReach ** 2 - perp2))
@@ -416,8 +478,36 @@ export function pose(piece, hand, t, origin, depth) {
     const k = f * 16
     shadow.push([...pt, tz, ...world(joints[k + 4], joints[k + 5]), down])
   }
-  const priority = Math.exp(-Math.min(Math.abs(t - prev.at), Math.abs(next.at - t)) / 0.23)
-  return { dir, offset, by, bz, joints, shadow, co, si, roll, priority }
+  const distance = Math.min(
+    Math.max(0, prev.at - t, t - prev.lastOnset),
+    Math.max(0, next.at - t, t - next.lastOnset),
+  )
+  return { dir, offset, by, bz, joints, shadow, co, si, roll, distance }
+}
+
+// A wrist may yield while travelling or resting. Never translate an
+// attacking fingertip off its key to enforce a preferred wrist spacing.
+export function handPoses(piece, time, origin, depth) {
+  const poses = [0, 1].map((hand) => pose(piece, hand, time, origin, depth))
+  if (!piece.imported || !poses[0] || !poses[1]) return poses
+  const [left, right] = poses
+  // With a wide grip, thumbs can extend past the usual wrist clearance.
+  const overlap = Math.max(
+    4.85 - (right.offset - left.offset),
+    left.shadow[1][0] + 0.77 - right.shadow[1][0],
+  )
+  if (overlap <= 0) return poses
+  const free = poses.map((p) => smooth((p.distance - contactTime) / 0.073))
+  const total = Math.max(1, free[0] + free[1])
+  poses.forEach((p, h) => {
+    const shift = (p.dir * overlap * free[h]) / total
+    p.offset += shift
+    for (const point of p.shadow) {
+      point[0] += shift
+      if (point.length > 3) point[3] += shift
+    }
+  })
+  return poses
 }
 // Skin the fingertip chains from the bind pose. Apply a minimal-twist
 // rotation around each joint, then blend by the anatomical weights.
@@ -574,6 +664,7 @@ precision highp float;
 in vec3 vNormal,albedo,vPoint,vRest;
 uniform vec4 base;
 uniform vec3 lights[4];
+uniform float palmY;
 uniform vec4 joints[20];
 uniform vec2 rotation;
 out vec4 pixel;
@@ -599,6 +690,12 @@ void main(){
  float tendon=0.,ridge=0.,blush=0.,fold=0.,nail=0.,rim=0.,occlusion=0.;
  mat2 local=mat2(rotation.x,rotation.y,-rotation.y,rotation.x);
  vec3 world=vec3(local*vPoint.xy,vPoint.z);
+ // One broad light above the right side of the keyboard. Undo the
+ // left-hand mirror before testing the finger bones for self-shadow.
+ vec3 key=normalize(vec3(.84*base.z,.42,.85));
+ vec3 source=vec3(local*key.xy,key.z);
+ vec3 surfaceNormal=vec3(local*n.xy,n.z);
+ float shadow=0.;
  for(int f=0; f<5; f++){
   int k=f*4;
   if(f>0){
@@ -616,8 +713,16 @@ void main(){
     float u=clamp(dot(delta,along)/dot(along,along),0.,1.);
     vec3 d=delta-u*along;
     float r=mix(joints[k+i].w,joints[k+i+1].w,u);
-    float facing=max(0.,dot(vec3(local*n.xy,n.z),-normalize(d)));
-    occlusion+=facing*max(0.,1.-length(d)/(r*3.3))*.39;
+    float distanceToBone=max(.001,length(d));
+    float facing=max(0.,-dot(surfaceNormal,d)/distanceToBone);
+    occlusion+=facing*max(0.,1.-distanceToBone/(r*3.3))*.45;
+    // A nearby finger can block the soft light even on the back of a
+    // neighbouring finger. Widen the penumbra as the gap increases.
+    float gap=-dot(d,source);
+    float blur=r*.32+.38*max(0.,gap);
+    float separation=length(d+gap*source);
+    float blocked=(1.-smoothstep(r-.14,r+blur,separation))*smoothstep(.9*r,1.8*r,gap);
+    shadow=max(shadow,blocked*(1.-smoothstep(.75,2.35,gap)));
     if(i>0){
      vec2 dir=normalize(b.xy-joints[k+i-1].xy);
      vec2 q=mat2(dir.y,dir.x,-dir.x,dir.y)*delta.xy;
@@ -655,31 +760,36 @@ void main(){
  reflectance-=vein*vec3(.046,.019,.0)+fold*vec3(.108,.10,.08);
  reflectance=mix(reflectance,vec3(.825,.604,.502)+.101*rim,nail);
  reflectance*=.939;
- vec3 key=normalize(vec3(-.54*base.z,.82,.90));
- float shade=.404+.234*dot(n,key)+.106*n.z;
- float glint=pow(max(0.,dot(n,normalize(key+view))),27.);
- vec3 col=reflectance*shade+glint*.048;
+ float shade=.271+.247*dot(n,key)+.103*n.z;
+ float glint=pow(max(0.,dot(n,normalize(key+view))),20.);
+ vec3 col=reflectance*max(.115,shade)+glint*.018;
+ col*=1.-.37*shadow;
+ vec3 warm=vec3(0.);
  for(int i=0;i<4;i++){
   vec3 ray=vec3(lights[i].xy-vec2(0.,2.76),3.54)-vPoint;
   vec3 l=normalize(ray);
   float atten=lights[i].z/(1.62+.30*dot(ray,ray));
-  float diffuse=clamp(.31+.69*dot(n,l),0.,1.);
+  float diffuse=clamp(.18+.82*dot(n,l),0.,1.);
   float spec=pow(max(0.,dot(n,normalize(l+view))),19.);
-  col+=atten*vec3(1.,.795,.436)*(reflectance*diffuse+.19*spec);
+  warm+=atten*vec3(1.,.81,.54)*(reflectance*diffuse+.078*spec);
   // Lit keys scatter warm light into the edges of the finger pads.
   vec2 bounce=lights[i].xy-vec2(0.,4.13)-vPoint.xy;
   float spill=lights[i].z*exp(-.65*bounce.x*bounce.x-.32*bounce.y*bounce.y);
-  col+=vec3(.21,.126,.032)*spill*(.29+.84*pow(1.-max(0.,n.z),1.22));
-
+  warm+=vec3(.16,.097,.04)*spill*(.16+.86*pow(1.-clamp(n.z,0.,1.),1.22));
  }
- col*=max(.42,1.-.65*occlusion);
- col+=nail*(.038+glint*.145)*vec3(1.,.81,.61);
+ // Compress overlapping key lights together to preserve the hue and
+ // avoid bright orange patches across the entire hand on large chords.
+ col+=.61*warm/(1.+2.1*warm.r);
+ col+=nail*(.014+glint*.047)*vec3(1.,.81,.61);
+ col*=max(.32,1.-.83*occlusion);
  if(p.y< -3.58){
   float fiber=.006*sin(104.*p.x)+.017*pores+.013*sin(7.66*p.y+p.x*1.38);
   float seam=exp(-pow(abs(p.y+3.78)*19.,2.))+.61*exp(-pow(abs(p.y+4.84)*23.,2.));
   col=vec3(.103,.11,.138)*(shade+seam*.26)+fiber+.022*glint;
  }
- col*=.61+.39*smoothstep(-5.2,2.9,p.y);
+ // The falloff is anchored to the edge of the piano as the wrist moves.
+ float pool=smoothstep(-4.1,1.55,vPoint.y+palmY);
+ col*=(.39+.59*pool)*(.79+.21*smoothstep(-3.65,-.2,p.y));
  pixel=vec4(col,1.);
 }`
 export class Hands {
@@ -740,41 +850,30 @@ export class Hands {
     const unit = u * this.scale,
       front = (h - line - rail - kh) / u
     const result = []
-    const poses = [0, 1].map((hand) => pose(piece, hand, time, origin, kh / u))
-    // Keep a resting hand out of the path of a moving one. Leave the
-    // striking hand over its actual keys during a register change.
-    if (piece.imported && poses[0] && poses[1]) {
-      const gap = poses[1].offset - poses[0].offset
-      if (gap < 4.85) {
-        const effort = poses.map((p) => p.priority ** 2)
-        const share = (effort[1] + 0.025) / (effort[0] + effort[1] + 0.05)
-        poses.forEach((p, h) => {
-          const shift = (4.85 - gap) * (h - share)
-          p.offset += shift
-          for (const point of p.shadow) {
-            point[0] += shift
-            if (point.length > 3) point[3] += shift
-          }
-        })
-      }
-    }
+    const poses = handPoses(piece, time, origin, kh / u)
     for (const current of poses) {
       if (!current) continue
       const { dir, offset, by, bz, joints, shadow, co, si, roll } = current
       deform({ joints, bz, roll, si })
       result.push(shadow)
       const lights = new Float32Array(12)
-      lit
-        .slice(-4)
-        .forEach((e, i) =>
-          lights.set([(e.x - origin - offset) * dir, kh / u - by - 0.87, e.power], i * 3),
-        )
+      // Choose nearby reflections separately for each hand so the second
+      // half of a chord cannot switch off the light over the first hand.
+      const local = lit.map((e) => {
+        const x = (e.x - origin - offset) * dir
+        const power = e.power * smooth(e.age / 0.048)
+        return { x, power, strength: power / (6 + x * x) }
+      })
+      local.sort((a, b) => b.strength - a.strength)
+      for (const [i, light] of local.slice(0, 4).entries())
+        lights.set([light.x, kh / u - by - 0.87, light.power], i * 3)
       for (let i = 0; i < 2; i++) {
         g.bindBuffer(g.ARRAY_BUFFER, this.buffers[i])
         g.bufferSubData(g.ARRAY_BUFFER, 0, i === 0 ? posed : normals)
       }
       g.uniform2f(this.loc('rotation'), co, si)
       g.uniform4f(this.loc('base'), offset, front + by, dir, unit)
+      g.uniform1f(this.loc('palmY'), by)
       g.uniform3fv(this.loc('lights'), lights)
       g.uniform4fv(this.loc('joints'), joints)
       g.drawElements(g.TRIANGLES, indices.length, g.UNSIGNED_SHORT, 0)

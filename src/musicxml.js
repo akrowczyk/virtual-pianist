@@ -1,9 +1,17 @@
+import {
+  readNavigation,
+  readSimile,
+  fillSimiles,
+  playbackOrder,
+  ImportError,
+} from './navigation.js'
 import { applyExpression, dynamicMark, velocity } from './expression.js'
 import { performanceTempos } from './tempo.js'
 
 // MusicXML timing is a cursor shared by the voices of one part. Resolve
 // backups and forwards within each bar before joining the parts together.
-export class ImportError extends Error {}
+export { ImportError }
+
 const all = (node, name) => Array.from(node?.getElementsByTagNameNS('*', name) ?? [])
 const first = (node, name) => node?.getElementsByTagNameNS('*', name)[0]
 const text = (node, name) => first(node, name)?.textContent.trim() || ''
@@ -40,40 +48,6 @@ function partsOf(root) {
   throw new ImportError('This XML file is not a MusicXML partwise or timewise score.')
 }
 
-// Form a finite playback order for simple and nested barline repeats,
-// including numbered endings. Do not follow arbitrary text directions.
-function orderOf(bars) {
-  const result = [],
-    stack = []
-  let pass = 1,
-    ending = null
-  for (let i = 0, steps = 0; i < bars.length; ) {
-    if (++steps > 30000) throw new ImportError('Too many measures or repeats to play this score.')
-    const measure = bars[i]
-    if (measure.forward && stack.at(-1)?.start !== i) {
-      stack.push({ start: i, pass: 1 })
-      pass = 1
-    }
-    if (measure.ending) ending = measure.ending
-    if (!ending || ending.includes(pass)) result.push(i)
-    if (measure.stop) ending = null
-    if (measure.backward) {
-      const repeat = stack.at(-1) || { start: 0, pass: 1 }
-      if (!stack.length) stack.push(repeat)
-      if (repeat.pass < measure.backward) {
-        pass = ++repeat.pass
-        i = repeat.start
-        ending = null
-        continue
-      }
-      stack.pop()
-      pass = stack.at(-1)?.pass ?? repeat.pass
-    }
-    i++
-  }
-  return result
-}
-
 function meterOf(time) {
   if (first(time, 'senza-misura')) return { label: 'Free time', beats: 0 }
   const labels = []
@@ -93,7 +67,7 @@ function meterOf(time) {
 }
 
 function dynamicName(node) {
-  const d = first(node, 'dynamics')?.firstElementChild
+  const d = first(node, 'dynamics')?.children[0]
   if (d) return d.localName === 'other-dynamics' ? d.textContent.trim() : d.localName
   // Keep case so a chord symbol like "F" is not a forte.
   return text(node, 'words')
@@ -155,28 +129,51 @@ function readBar(measure, bar, state, channel, staffHints) {
     lastStart = 0,
     grace = []
   const div = () => state.divisions
+  const initial = state.meter
+  const changes = []
+  const columns = state.checkScan ? new Map() : null
   for (const node of measure.children) {
     const kind = node.localName
     if (kind === 'attributes') {
+      for (const style of all(node, 'measure-style')) readSimile(style, state)
       const divisions = Number(text(node, 'divisions'))
       if (divisions > 0) state.divisions = divisions
-      const time = first(node, 'time')
-      if (time) state.meter = meterOf(time) || state.meter
-      if (state.meter) state.beats = state.meter.beats
-      const transpose = first(node, 'transpose')
-      if (transpose)
-        state.shift =
+      for (const time of all(node, 'time')) {
+        const meter = meterOf(time)
+        if (!meter) continue
+        const staff = Number(attr(time, 'number'))
+        if (staff) state.staffBeats.set(staff, meter.beats)
+        else state.staffBeats.clear()
+        // The upper staff supplies the displayed meter when staves
+        // disagree. The lower staff still has its own full-measure rests.
+        if (!staff || staff === 1 || (!state.meter && !changes.length)) {
+          changes.push({ at: cursor, meter })
+          state.beats = meter.beats
+        }
+      }
+      // Pitch is already spelled in MusicXML. Never shift it on a clef
+      // change. Instrument transpositions can be specific to one staff.
+      for (const transpose of all(node, 'transpose')) {
+        const staff = Number(attr(transpose, 'number'))
+        const shift =
           Number(text(transpose, 'chromatic')) + 12 * Number(text(transpose, 'octave-change'))
+        if (!staff) state.shifts.clear()
+        state.shifts.set(staff, shift)
+      }
     } else if (kind === 'barline') {
+      readNavigation(node, bar, channel)
       const repeat = first(node, 'repeat')
       if (attr(repeat, 'direction') === 'forward') bar.forward = true
-      if (attr(repeat, 'direction') === 'backward')
-        bar.backward = Math.min(32, Number(attr(repeat, 'times')) || 2)
+      if (attr(repeat, 'direction') === 'backward') {
+        bar.backward = Math.max(1, Math.min(32, Number(attr(repeat, 'times')) || 2))
+        if (attr(repeat, 'after-jump')) bar.afterJump = attr(repeat, 'after-jump') === 'yes'
+      }
       const mark = first(node, 'ending')
       if (attr(mark, 'type') === 'start')
         bar.ending = attr(mark, 'number')?.match(/\d+/g)?.map(Number)
       else if (mark) bar.stop = true
     } else if (kind === 'direction' || kind === 'sound') {
+      readNavigation(node, bar, channel)
       direction(node, cursor, bar, channel, state)
     } else if (kind === 'forward' || kind === 'backup') {
       cursor = Math.max(
@@ -186,6 +183,8 @@ function readBar(measure, bar, state, channel, staffHints) {
     } else if (kind === 'note') {
       const isGrace = !!first(node, 'grace'),
         chord = !!first(node, 'chord')
+      const staff = Number(text(node, 'staff')) || 1
+      const beats = state.staffBeats.get(staff) ?? state.beats
       const dots = all(node, 'dot').length
       const ratio =
         (Number(text(node, 'normal-notes')) || 1) / (Number(text(node, 'actual-notes')) || 1)
@@ -193,9 +192,9 @@ function readBar(measure, bar, state, channel, staffHints) {
       const len = isGrace
         ? 0
         : Number(text(node, 'duration')) / div() ||
-          (attr(first(node, 'rest'), 'measure') === 'yes' && state.beats) ||
+          (attr(first(node, 'rest'), 'measure') === 'yes' && beats) ||
           notated ||
-          (first(node, 'rest') ? state.beats : 0)
+          (first(node, 'rest') ? beats : 0)
       let at = chord ? lastStart : cursor
       if (!chord && !isGrace) {
         lastStart = cursor
@@ -205,14 +204,23 @@ function readBar(measure, bar, state, channel, staffHints) {
       if (!isGrace) bar.length = Math.max(bar.length, at + len, cursor)
       if (first(node, 'fermata') && len > 0)
         bar.holds.push({ at: at + len, beats: Math.min(2, len * 0.5) })
+      // A bad voice split can move the cursor backwards in a visually
+      // continuous line, even when the other hand fills the entire bar.
+      if (columns && !isGrace && !chord && node.hasAttribute('default-x')) {
+        const x = Number(attr(node, 'default-x'))
+        const prev = columns.get(staff)
+        const voice = text(node, 'voice')
+        if (prev && voice !== prev.voice && x > prev.x + 8 && at < prev.end - 1e-6)
+          bar.overlap = true
+        columns.set(staff, { x, end: at + len, voice })
+      }
       if (!p || first(node, 'cue')) continue
       const n =
         12 * (1 + Number(text(p, 'octave'))) +
         pitch[text(p, 'step')] +
         Math.round(Number(text(p, 'alter'))) +
-        state.shift
+        (state.shifts.get(staff) ?? state.shifts.get(0) ?? 0)
       const voice = text(node, 'voice') || '1'
-      const staff = Number(text(node, 'staff')) || 1
       const hint = staffHints ? Number(staff === 1) : null
       const ties = [...all(node, 'tie'), ...all(node, 'tied')].map((t) => attr(t, 'type'))
       const gate = first(node, 'staccatissimo')
@@ -253,11 +261,26 @@ function readBar(measure, bar, state, channel, staffHints) {
     }
     bar.length = Math.max(bar.length, cursor)
   }
-  if (state.meter && !bar.meter) bar.meter = state.meter
+  for (const [staff, count] of state.patterns) bar.copies.push({ staff, count, channel })
+  if (columns?.size === 1 && !bar.copies.length) bar.missingStaff = true
+  // Resolve changes by musical time, including directions encountered
+  // after a backup to a second voice. A split bar ends where written.
+  if (initial && !bar.meter) bar.meter = initial
+  for (const { at, meter } of changes.sort((a, b) => a.at - b.at)) {
+    if (at < 1e-7) {
+      if (!channel || !bar.meter) bar.meter = meter
+    } else if (!bar.changes.has(at) || !channel) {
+      bar.changes.set(at, meter)
+      bar.partial = true
+    }
+    state.meter = meter
+    state.beats = meter.beats
+  }
   bar.beats = bar.meter?.beats ?? state.beats
-  if (attr(measure, 'implicit') === 'yes' || attr(measure, 'non-controlling') === 'yes')
+  const written = measure.parentNode.localName === 'measure' ? measure.parentNode : measure
+  if (attr(written, 'implicit') === 'yes' || attr(written, 'non-controlling') === 'yes')
     bar.partial = true
-  bar.number ??= attr(measure, 'number') || undefined
+  bar.number ??= attr(written, 'number') || undefined
 }
 
 export function readScore(root) {
@@ -266,20 +289,31 @@ export function readScore(root) {
     .find((c) => attr(c, 'type') === 'composer')
     ?.textContent.trim()
   const parts = partsOf(root)
+  const scan = all(root, 'software').some((node) => /^Audiveris\b/.test(node.textContent))
   const bars = []
   for (const [channel, measures] of parts.entries()) {
-    const state = { divisions: 1, beats: 4, shift: 0 }
+    const state = {
+      checkScan: scan && parts.length === 1 && text(root, 'staves') === '2',
+      divisions: 1,
+      beats: 4,
+      shifts: new Map(),
+      staffBeats: new Map(),
+      patterns: new Map(),
+    }
     const staffHints = measures.some(
       (m) =>
         Number(text(m, 'staves')) > 1 || all(m, 'staff').some((s) => Number(s.textContent) > 1),
     )
     measures.forEach((measure, i) => {
       const bar = (bars[i] ??= {
+        nav: {},
+        copies: [],
         notes: [],
         tempos: [],
         pedal: [],
         length: 0,
         marks: [],
+        changes: new Map(),
         holds: [],
       })
       readBar(measure, bar, state, channel, staffHints)
@@ -291,32 +325,132 @@ export function readScore(root) {
     holds = [],
     measures = [],
     ties = new Map()
+  const warnings = new Set()
+  const scanIssues = new Map()
+  if (scan) {
+    for (const field of all(root, 'miscellaneous-field')) {
+      if (attr(field, 'name') !== 'piano-scan-review') continue
+      const match = field.textContent.match(/^Bar (.+?) — /)
+      if (match) scanIssues.set(match[1], field.textContent)
+    }
+  }
+  const warn = (i, message) => warnings.add('Bar ' + (bars[i]?.number || i + 1) + ' — ' + message)
+  fillSimiles(bars, warn)
   for (const [i, bar] of bars.entries()) {
+    if (scanIssues.has(bar.number)) warnings.add(scanIssues.get(bar.number))
+    else if (
+      scan &&
+      bar.meter &&
+      bar.beats &&
+      !bar.partial &&
+      !bar.backward &&
+      i &&
+      i < bars.length - 1 &&
+      Math.abs(bar.length - bar.beats) > 1e-6
+    ) {
+      warn(
+        i,
+        'Recognized ' +
+          Number(bar.length.toFixed(3)) +
+          ' quarter beats in ' +
+          bar.meter.label +
+          '. Check the rhythm and time signature.',
+      )
+    } else if (bar.missingStaff)
+      warn(i, 'Only one staff was read. Check for a missing note or rest.')
+    else if (bar.overlap)
+      warn(i, 'Separate voices overlap in the scan. Check the rhythm against the page.')
     // A pickup and explicitly split measures may legitimately be short.
     if (!bar.length) bar.length = bar.beats
     else if (i && !bar.partial && bar.meter && !bar.backward && i < bars.length - 1)
       bar.length = Math.max(bar.length, bar.beats)
   }
-  applyExpression(bars)
-  performanceTempos(bars)
-  let length = 0,
-    previous = -1
-  for (const i of orderOf(bars)) {
+  // Resolve expression on the performed route. Skipped endings must
+  // not contribute a tempo, pedal or dynamic to the next passage.
+  const route = playbackOrder(bars, warn)
+  const sections = []
+  const entries = new Map(),
+    performedStarts = new Set()
+  let count = 0,
+    controls = 0
+  const performed = route.map((i, index) => {
     const bar = bars[i]
-    if (i <= previous) {
+    count += bar.notes.length
+    controls += bar.marks.length + bar.pedal.length + bar.tempos.length + bar.holds.length
+    if (count > 40000 || controls > 100000)
+      throw new ImportError('Try exporting one movement at a time.')
+    const jump = index > 0 && i !== route[index - 1] + 1
+    const restore = jump && i <= route[index - 1] ? entries.get(i) : undefined
+    if (restore != null) performedStarts.add(restore)
+    if (!entries.has(i)) entries.set(i, index)
+    return { ...bar, i, jump, restore, notes: bar.notes.map((n) => ({ ...n })) }
+  })
+  for (const index of performedStarts) performed[index].capture = true
+  applyExpression(performed)
+  performanceTempos(performed)
+  let length = 0
+  const down = new Set(),
+    saved = new Map()
+  for (const [index, bar] of performed.entries()) {
+    const i = bar.i
+    if (bar.jump) {
       ties.clear()
-      tempos.push({ at: length, bpm: bar.initialTempo })
+      for (const channel of down) pedal.push({ at: length, channel, down: false })
+      if (bar.restore != null) {
+        down.clear()
+        for (const channel of saved.get(bar.restore)) down.add(channel)
+        tempos.push({ at: length, bpm: bar.initialTempo })
+      }
+      for (const channel of down) pedal.push({ at: length, channel, down: true })
     }
-    previous = i
-    measures.push({ at: length, number: bar.number || String(i + 1), meter: bar.meter?.label })
+    if (bar.capture) saved.set(index, [...down])
+    const number = bar.number || String(i + 1)
+    if (!index || bar.jump) {
+      const prev = performed[index - 1]?.nav
+      const via = !prev
+        ? 'Start'
+        : prev.tocoda?.target === i
+          ? 'To Coda'
+          : prev.ds?.target === i
+            ? 'D.S.'
+            : prev.dc?.target === i
+              ? 'D.C.'
+              : bar.restore != null
+                ? 'Repeat'
+                : 'Ending'
+      sections.push({ at: length, from: number, via })
+    }
+    sections.at(-1).to = number
+    measures.push({ at: length, number, meter: bar.meter?.label })
+    for (const [at, meter] of bar.changes) {
+      if (at < bar.length - 1e-7) measures.push({ at: length + at, number, meter: meter.label })
+    }
     for (const h of bar.holds) holds.push({ ...h, at: length + h.at })
     for (const e of bar.tempos) tempos.push({ ...e, at: length + e.at })
-    for (const e of bar.pedal) pedal.push({ ...e, at: length + e.at })
-    for (const note of bar.notes) {
+    for (const e of bar.pedal.sort((a, b) => a.at - b.at)) {
+      if (e.down) down.add(e.channel)
+      else down.delete(e.channel)
+      pedal.push({ ...e, at: length + e.at })
+    }
+    for (const note of bar.notes.sort((a, b) => a.at - b.at)) {
       const key = note.channel + '|' + note.staff + '|' + note.voice + '|' + note.n
-      const tied = note.stop && ties.get(key)
+      // A voice can cross the grand staff during a tie. Require the
+      // same pitch, part, voice and exact continuation time.
+      let tied
+      if (note.stop) {
+        const other = note.channel + '|' + (3 - note.staff) + '|' + note.voice + '|' + note.n
+        for (const candidate of [key, other]) {
+          const start = ties.get(candidate)
+          if (start && Math.abs(start.end - length - note.at) < 1e-6) {
+            tied = start
+            ties.delete(candidate)
+            break
+          }
+        }
+      }
       const e = tied || { ...note, at: length + note.at }
       e.end = length + note.end
+      if (performed[index + 1]?.jump && note.end >= bar.length - 1e-7) e.releaseAtJump = true
       if (!tied) notes.push(e)
       else e.gate = note.gate
       if (note.start) ties.set(key, e)
@@ -327,6 +461,8 @@ export function readScore(root) {
       throw new ImportError('Try exporting one movement at a time.')
   }
   return {
+    warnings: [...warnings],
+    sections,
     title,
     composer,
     notes,

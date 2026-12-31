@@ -19,6 +19,7 @@
     <span class="label"><span class="headline"><span id="name">Afterglow</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span><span class="instrument">Concert Grand</span></span>
    </button>
    <div class="menu" id="pieces" hidden></div>
+   <button id="review" hidden aria-haspopup="dialog" aria-controls="warnings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 21h20L12 3zm0 6v5m0 3v.2"/></svg><span id="reviewCount"></span></button>
   </div>
   <div class="tools">
    <input id="files" type="file" hidden multiple accept=".musicxml,.mxl,.xml,.mid,.midi,.pdf,.png,.jpg,.jpeg,.heic,.webp,.tif,.tiff">
@@ -46,7 +47,7 @@
   <div class="sound">
    <button id="loop" aria-pressed="false" aria-label="Repeat piece" title="Repeat (R)"><svg viewBox="0 0 24 24"><path d="M3 11V9q0-3 3-3h14m-3-3 3 3-3 3m4 4v2q0 3-3 3H4m3-3-3 3 3 3"/></svg></button>
    <div class="select">
-    <button id="speed" title="Playback speed" aria-label="Playback speed" aria-controls="speeds" aria-expanded="false">1×</button>
+    <button id="speed" title="Playback speed and expression" aria-label="Playback speed and expression" aria-controls="speeds" aria-expanded="false">1×</button>
     <div class="menu" id="speeds" hidden></div>
    </div>
    <i></i>
@@ -59,6 +60,15 @@
   <strong>Drop your score here</strong>
   <span>PDF, photo, MusicXML, MXL or MIDI</span>
  </div></div>
+ <dialog id="warnings" aria-labelledby="warningTitle">
+  <form method="dialog">
+   <h2 id="warningTitle">Playback order</h2>
+   <p id="warningHelp">Select a bar to jump to it. Compare it with the original score and correct any errors in a notation editor before reimporting.</p>
+   <ul id="warningList"></ul>
+   <div id="sections"></div>
+   <div class="actions"><button autofocus>Close</button></div>
+  </form>
+ </dialog>
  <dialog id="scan" aria-labelledby="scanTitle">
   <form id="scanForm">
    <h2 id="scanTitle">Read printed music</h2>

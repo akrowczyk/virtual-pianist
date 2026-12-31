@@ -8,6 +8,33 @@ Load the [Bach example](../examples/bach-prelude.musicxml) and follow the line b
 
 The player shows a falling piano roll. To read or edit conventional staff notation, open the MusicXML in a notation editor.
 
+## Playback order
+
+For an imported score with jumps, click **Playback order** under the title. Each row shows the written bars in the order you will hear them. Select a row to seek to that point. The piano, animation, progress bar and video exporter follow the same route.
+
+| Mark | What happens |
+| --- | --- |
+| D.C. or Da Capo | Return to the beginning. |
+| D.S. or Dal Segno | Return to the matching Segno (𝄋). |
+| Al Fine | Stop at Fine on the return. |
+| Al Coda | On the return, leave at To Coda and continue at the matching Coda (𝄌). |
+| First and second endings | Use the ending for the current pass. A D.C. or D.S. return normally takes the final ending. |
+| Measure repeat (%) | Play the written pattern again. If a transcription leaves the staff empty, the player can copy the previous pattern on that staff. |
+
+In the [C major exercise](../examples/coda.musicxml), Segno is in bar 2, To Coda in bar 4, D.S. al Coda in bar 6 and Coda in bar 7. Playback goes through **1–6 → 2–4 → 7–8**. The jump happens at the bar line. The player restores tempo, dynamics and pedal settings when it goes back. Changes in skipped endings do not carry over. A forward jump keeps the current settings until new markings take effect.
+
+The player uses [MusicXML sound instructions](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/sound/) and common printed words and symbols. It skips repeat loops on a D.C. or D.S. return unless the score asks for them. See the [MusicXML repeat attributes](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/repeat/). MIDI plays its recorded sequence.
+
+**Review score warnings** opens the list of suspect bars. Select a warning to jump to the first performance of that bar if it is in the playback order. Missing or ambiguous destinations cause the player to ignore the affected jump. Check the original page, especially if you imported only part of the score. Reimport the PDF to run recognition again, or correct the saved MusicXML and open it directly.
+
+Navigation works by whole measures. Custom instructions, jumps inside a bar and complex arrangements with several unlabelled signs may require an edited MusicXML file. A scan can also omit an instruction entirely. In that case the player may have no evidence to issue a warning.
+
+## Expressive playback
+
+Click **1×** and choose **Expressive** to switch it on or off at the current position. For sheet music, the piano favors the top note of a chord and lets the bass lead two-handed strikes by a few milliseconds. Timing returns to the score at bar lines and tempo changes. The keys, hands and falling notes use the same timing. The wrist rebounds more on stronger attacks.
+
+The built-in pieces keep their existing phrasing with subtle changes in touch. MIDI uses its own performance data, so the switch is hidden. Video exports use Expressive playback. Saving recognized MusicXML preserves the transcription without these performance adjustments.
+
 ## How markings affect playback
 
 | Marking | What you hear |
@@ -16,10 +43,10 @@ The player shows a falling piano roll. To read or edit conventional staff notati
 | Crescendo and diminuendo | A gradual change in the strength of successive attacks. A printed target dynamic supplies the end level when available. |
 | Accents, *sfz* and *fp* | An emphasized attack. A fortepiano marking returns to a quieter level after the attack. |
 | Staccato, staccatissimo and tenuto | Shorter or full-length key presses. The damper pedal can keep the sound ringing after release. |
-| Ties, voices and chords | Tied notes continue across barlines. Separate voices share a timeline so both staves stay aligned. |
-| Time signatures | Changes of meter, additive groups such as 3+2/8 and composite signatures such as 2/4 + 3/8 determine the expected bar length. A pickup can be shorter. |
+| Ties, voices and chords | Tied notes continue across barlines and between staves when pitch, voice and timing agree. Separate voices share a timeline so both staves stay aligned. |
+| Time signatures | Changes of meter, additive groups such as 3+2/8 and composite signatures such as 2/4 + 3/8 determine the expected bar length. Pickups and bars split by an internal meter change can be shorter. The displayed signature changes at the written position. |
 | Tempo marks | Dotted and eighth-note beats convert to the equivalent quarter-note rate. A meter change by itself leaves the tempo alone. |
-| Repeats | Barline repeats and numbered endings expand into playback order. Text directions such as D.S. al Coda are outside the current repeat handling. |
+| Repeats | The player follows repeat barlines, repeat counts, nested repeats, numbered endings and measure-repeat patterns. |
 
 The player normally shares a dynamic between piano staves. It can treat simultaneous markings on separate staves and markings outside the grand staff independently. For MIDI it uses the recorded velocity, timing and sustain events.
 
@@ -32,6 +59,8 @@ Follow the [macOS setup instructions](../README.md#read-a-pdf-or-photo-on-macos)
 - **Choose the pages that contain music.** Count from the first page of the file. For instance, if a cover and preface come first, enter `3-4` to read the next two pages. An empty range selects the whole file. The helper can skip a small centered cover graphic before a typeset score.
 - **Use a straight, evenly lit photo.** Include both clefs and all staff lines. Crop distracting borders and avoid shadows across the beams.
 - **Check rhythm and pitch.** Compare a few measures with the original. A digit above a note can be read as a triplet. The helper removes likely fingering numbers from a temporary copy of some MuseScore PDFs when it can identify their font. Scans and photos lack that separate text layer.
+- **Check timing on scanned PDFs.** For two-staff piano music the helper compares note positions with the exported rhythm. It can recover a clipped run when the same pattern of noteheads on both staves matches a complete passage in that PDF. It also checks for missed beams, false rests, and short bars near meter changes. Consecutive systems split into separate movements can be joined when printed bar numbers confirm continuity. These checks run on the local scan. The saved MXL includes the timing edits and review notes. Missing notes, octave lines, tempo changes and holds can still escape detection.
+- **Check mid-score changes.** For compatible MuseScore PDFs the helper cross-checks printed clefs, note positions, navigation signs and matching time signatures on both staves against the optical reading. This requires a two-staff piano part with matching system layouts and readable embedded music symbols. If the layout cannot be matched, the optical reading stands. Reimport the original PDF to apply this check to an older transcription.
 - **Correct a difficult passage.** Download the MXL, fix the notes or markings in a notation editor and import the revised file. If recognition splits a score into movements, select each one in the title menu to save it separately.
 
 ## Limits

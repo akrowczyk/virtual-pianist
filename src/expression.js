@@ -46,10 +46,16 @@ export function dynamicMark(name, amount) {
 // One envelope per part by default. Distinct markings for the two staves
 // at one position, or a marking outside the grand staff, can be independent.
 function perform(notes, marks) {
-  const stops = new Map()
+  const stops = new Map(),
+    snapshots = new Map()
   let nextLevel, nextRamp
   for (let i = marks.length - 1; i >= 0; i--) {
     const m = marks[i]
+    if (m.restore != null) {
+      nextRamp = m
+      nextLevel = undefined
+      stops.clear()
+    }
     if (m.stop) stops.set(m.id, m)
     if (m.level != null) nextLevel = m
     if (!m.ramp) continue
@@ -87,6 +93,19 @@ function perform(notes, marks) {
     while (index < marks.length && marks[index].at <= n.time + epsilon) {
       const m = marks[index++]
       advance(m.at)
+      if (m.capture != null) snapshots.set(m.capture, { level, label, ramp, at: m.at })
+      if (m.restore != null) {
+        const saved = snapshots.get(m.restore)
+        level = saved.level
+        label = saved.label
+        hit = null
+        const delta = m.at - saved.at
+        ramp = saved.ramp && {
+          ...saved.ramp,
+          at: saved.ramp.at + delta,
+          until: saved.ramp.until + delta,
+        }
+      }
       if (m.level != null) {
         level = m.level
         label = after[m.name] ?? m.name ?? ''
@@ -125,7 +144,15 @@ function perform(notes, marks) {
 export function applyExpression(bars) {
   const parts = new Map()
   let offset = 0
-  for (const bar of bars) {
+  const boundaries = []
+  for (const [index, bar] of bars.entries()) {
+    if (bar.capture || bar.restore != null)
+      boundaries.push({
+        at: offset,
+        capture: bar.capture ? index : undefined,
+        restore: bar.restore,
+      })
+
     for (const item of [...bar.marks, ...bar.notes]) {
       let part = parts.get(item.channel)
       if (!part) parts.set(item.channel, (part = { notes: [], marks: [], staffs: new Set() }))
@@ -145,6 +172,7 @@ export function applyExpression(bars) {
   }
   for (const part of parts.values()) {
     part.notes.sort((a, b) => a.time - b.time)
+    part.marks = boundaries.concat(part.marks)
     part.marks.sort((a, b) => byTime(a, b) || Number(!!a.ramp) - Number(!!b.ramp))
     for (const [i, m] of part.marks.entries()) {
       const prev = part.marks[i - 1]
