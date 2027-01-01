@@ -3265,7 +3265,7 @@ THE SOFTWARE.
     }
   }
   function distribute(events) {
-    let paths = [
+    let paths2 = [
       {
         cost: 0,
         hands: [
@@ -3299,7 +3299,7 @@ THE SOFTWARE.
         cost += 100 * excess;
         if (k && k < chord.length) cost += 5 * Math.max(0, 2 - chord[k].x + chord[k - 1].x) ** 2;
         let best;
-        for (const prev of paths) {
+        for (const prev of paths2) {
           const hands = prev.hands.map((last, h) => active[h] || last);
           let score = prev.cost + cost;
           for (const [h, last] of prev.hands.entries()) {
@@ -3317,17 +3317,76 @@ THE SOFTWARE.
         choices.push(best);
       }
       const playable = choices.filter((c) => c.playable);
-      paths = playable.length ? playable : choices;
+      paths2 = playable.length ? playable : choices;
       i2 = j;
     }
-    for (let path = paths.reduce((a, b) => a.cost < b.cost ? a : b); path.prev; path = path.prev) {
+    const groups = [];
+    for (let path = paths2.reduce((a, b) => a.cost < b.cost ? a : b); path.prev; path = path.prev) {
       const { chord, k } = path;
+      groups.push(chord);
       const level2 = Math.min(1, (4 / chord.length) ** 0.36);
       chord.forEach((e, index) => {
         if (level2 < 1) e.balance = level2;
         e.hand = Number(index >= k);
-        delete e.hint;
       });
+    }
+    planCrossings(groups.reverse());
+    for (const e of events) delete e.hint;
+  }
+  function planCrossings(groups) {
+    for (const hand of [0, 1]) {
+      const dir = hand ? -1 : 1;
+      const strokes = [];
+      let anchor;
+      for (const [index, group] of groups.entries()) {
+        const notes = group.filter((e) => e.hint === hand);
+        const other = group.filter((e) => e.hint === 1 - hand);
+        if (other.length) anchor = other;
+        if (!notes.length) continue;
+        const xs = notes.map((e) => dir * e.x);
+        strokes.push({
+          index,
+          at: group[0].at,
+          notes,
+          anchor,
+          lo: Math.min(...xs),
+          hi: Math.max(...xs)
+        });
+      }
+      for (let i2 = 1; i2 < strokes.length - 1; i2++) {
+        const home = strokes[i2 - 1], first2 = strokes[i2];
+        if (first2.lo - home.hi < 8 || home.notes.some((e) => e.hand !== hand)) continue;
+        let low = first2.lo;
+        for (let j = i2; j < Math.min(i2 + 6, strokes.length - 1); j++) {
+          const last = strokes[j], back = strokes[j + 1];
+          low = Math.min(low, last.lo);
+          if (low - home.hi < 8 || last.at - first2.at > 2.5) break;
+          if (low - back.hi < 8 || back.notes.some((e) => e.hand !== hand)) continue;
+          const out = first2.at - home.at, ret = back.at - last.at;
+          if (Math.max(out, ret) > 2.5 || out < 0.12 + (first2.hi - home.lo) / 36 || ret < 0.12 + (last.hi - back.lo) / 36)
+            continue;
+          const passage = groups.slice(home.index, back.index + 1);
+          if (passage.some(
+            (group) => group.some((e) => e.hint == null || e.over) || [0, 1].some((h) => {
+              const part = group.filter((e) => e.hint === h);
+              return part.length > 5 || part.length && part.at(-1).x - part[0].x > handSpan;
+            })
+          ))
+            continue;
+          const middle = passage.flat().filter((e) => e.hint !== hand);
+          if (home.anchor?.some((e) => e.at < home.at - 0.02 && e.at + e.dur > home.at))
+            middle.push(...home.anchor);
+          if (!middle.some((e) => e.at <= first2.at + 0.04 && e.at + e.dur >= first2.at - 0.12) || !middle.some((e) => e.at <= last.at + 0.04 && e.at + e.dur >= last.at - 0.12))
+            continue;
+          const xs = middle.map((e) => e.x * dir);
+          if (Math.min(...xs) < Math.max(home.hi, back.hi) + 3.5 || Math.max(...xs) > low - 5 || Math.max(...xs) - Math.min(...xs) > 5)
+            continue;
+          for (const group of passage) for (const e of group) e.hand = e.hint;
+          for (let k = i2; k <= j; k++) for (const e of strokes[k].notes) e.over = true;
+          i2 = j + 1;
+          break;
+        }
+      }
     }
   }
   function convert(data, filename) {
@@ -3580,13 +3639,17 @@ THE SOFTWARE.
           piece2.approximate = true;
         }
       }
+      g.over = notes.some((e) => e.over);
       let boundary = -Infinity;
-      if (piece2.imported) {
+      if (piece2.imported && !g.over) {
         const events = piece2.events;
-        for (let i2 = lowerBound(events, g.at - 0.06); i2 < events.length && events[i2].at < g.at + 0.06; i2++) {
+        for (let i2 = lowerBound(events, g.at - 0.32); i2 < events.length && events[i2].at < g.at + 0.32; i2++) {
           const other = events[i2];
-          if (other.hand !== hand)
-            boundary = Math.max(boundary, (other.x + notes[0].x) * dir / 2 + 2.35);
+          if (other.hand !== hand && !other.over) {
+            const gap = Math.abs(other.at - g.at);
+            const room = 2.55 - 5 * smooth((gap - 0.15) / 0.17);
+            boundary = Math.max(boundary, (other.x + notes[0].x) * dir / 2 + room);
+          }
         }
       }
       const options = [];
@@ -3605,8 +3668,9 @@ THE SOFTWARE.
           const extension = Math.abs(dir * n.x - x2 - reach[finger]);
           return sum + 0.148 * Math.abs(finger - 2) + extension ** 2 * 5 + (black(n.n) && (finger === 0 || finger === 4) ? 50 : 0);
         }, 0);
+        if (g.over) cost += 4 * (fingers.reduce((s, f) => s + f, 0) / fingers.length - 2) ** 2;
         cost += 48 * Math.max(0, boundary - x2) ** 2;
-        const separation = piece2.composer || piece2.imported ? 0.065 : 1.18;
+        const separation = piece2.imported ? 0.012 : piece2.composer ? 0.065 : 1.18;
         cost += separation * Math.max(0, (hand ? 27 : -22) - x2) ** 2;
         let prior, minimum = Infinity;
         for (const prev of states) {
@@ -3691,7 +3755,8 @@ THE SOFTWARE.
     for (let i2 = 0; i2 < groups.length; i2++) {
       const a = groups[i2 - 1], b = groups[i2], c = groups[i2 + 1];
       b.velocity = 0;
-      if (!a || !c || b.at - a.at > 0.62 || c.at - b.at > 0.62 || b.notes.length > 1) continue;
+      if (!a || !c || a.over !== b.over || c.over !== b.over || b.at - a.at > 0.62 || c.at - b.at > 0.62 || b.notes.length > 1)
+        continue;
       const u = (b.center - a.center) / (b.at - a.at), v = (c.center - b.center) / (c.at - b.at);
       if (u * v > 0) b.velocity = 2 * u * v / (u + v);
     }
@@ -3750,6 +3815,8 @@ THE SOFTWARE.
     );
     const phase = clamp((t - next.at + move) / Math.max(0.01, move));
     const s = smooth(phase);
+    const across = lerp(+prev.over, +next.over, s);
+    const air = prev.over === next.over ? 0 : smooth(phase / 0.32) * smooth((1 - phase) / 0.32);
     const tangent = phase * (1 - phase) * move * (prev.velocity * (1 - phase) - next.velocity * phase);
     const cx = lerp(prev.center, next.center, s) + tangent;
     const leap = Math.sin(phase * Math.PI) ** 2;
@@ -3789,7 +3856,7 @@ THE SOFTWARE.
           anchor = e.x * dir - cx;
         }
       }
-      down *= smooth(accent * 1.4);
+      down *= smooth(accent * 1.4) * (1 - air);
       const rest = 1 - accent;
       const strikeY = Math.min(lerp(a.y, b.y, s), depth * 0.31) + sharp * Math.max(0, depth * 0.36 + 0.55 - depth * 0.31) - 0.045 * down;
       const freeY = by - 0.3 * deepChord + [0.27, 2.36, 2.721, 2.22, 1.47][f] - si * lerp(a.x, b.x, s) + 0.147 * Math.sin(3.1 * t + f + hand) + 0.067 * Math.sin(t * 5.1 + f * 2.1);
@@ -3861,21 +3928,102 @@ THE SOFTWARE.
       Math.max(0, prev.at - t, t - prev.lastOnset),
       Math.max(0, next.at - t, t - next.lastOnset)
     );
-    return { dir, offset, by, bz, joints, shadow, co, si, roll, distance };
+    const rise = 3.1 * air, retreat = 0.8 * air;
+    if (air) {
+      for (let j = 2; j < joints.length; j += 4) joints[j] += rise;
+      for (const pt of shadow) {
+        pt[1] -= retreat;
+        if (pt.length > 2) {
+          pt[2] += rise;
+          pt[4] -= retreat;
+        }
+      }
+    }
+    return {
+      dir,
+      offset,
+      by: by - retreat,
+      bz: bz + rise,
+      joints,
+      shadow,
+      co,
+      si,
+      roll,
+      distance,
+      across,
+      air
+    };
+  }
+  var paths = /* @__PURE__ */ new WeakMap();
+  var rate = 40;
+  var passes = 20;
+  var block = 40;
+  function onKeyboard(pair) {
+    return 1 - Math.max(...pair.map((p) => Math.max(p.air, smooth(p.across / 0.12))));
+  }
+  function planBlock(piece2, start, depth) {
+    const padding = passes + 1;
+    const count = block + 2 * padding + 1;
+    const frames = [];
+    for (let i2 = 0; i2 < count; i2++) {
+      const t = (start + i2 - padding) / rate;
+      const pair = [0, 1].map((h) => pose(piece2, h, t, 0, depth));
+      const [left, right] = pair;
+      const ground = onKeyboard(pair);
+      const a = left.shadow[1], b = right.shadow[1];
+      const thumbGap = 0.9 * (1 - smooth((Math.hypot(a[1] - b[1], a[2] - b[2]) - 0.32) / 0.72));
+      const required = ground * Math.max(5.05 - (right.offset - left.offset), a[0] + thumbGap - b[0]);
+      const free = pair.map((p) => smooth((p.distance - contactTime) / 0.24));
+      frames.push({ free, required, ground, x: pair.map((p) => p.offset * p.dir) });
+    }
+    if (!frames.some((f) => f.required > -2 && f.ground)) return null;
+    let offsets = frames.map(() => [0, 0]), next = frames.map(() => [0, 0]);
+    for (let pass = 0; pass < passes; pass++) {
+      for (let i2 = 1; i2 < count - 1; i2++) {
+        const { free, x: x2, required, ground } = frames[i2];
+        const q = next[i2];
+        for (let h = 0; h < 2; h++) {
+          const curvature = frames[i2 - 1].x[h] + frames[i2 + 1].x[h] - 2 * x2[h];
+          const mean = (offsets[i2 - 1][h] + offsets[i2 + 1][h] + curvature) * 0.5;
+          q[h] = ground * smooth((required + 2) / 2) * Math.max(0, (mean * 0.7 + offsets[i2][h] * 0.3) * 0.986 * Math.min(1, free[h] * 3.6));
+        }
+        const weights2 = free[0] ** 2 + free[1] ** 2;
+        const deficit = Math.max(0, required - q[0] - q[1]);
+        for (let h = 0; h < 2; h++) q[h] += deficit * free[h] ** 2 / Math.max(0.02, weights2);
+      }
+      const swap = offsets;
+      offsets = next;
+      next = swap;
+    }
+    return offsets.slice(padding - 1, padding + block + 2);
+  }
+  function clearance(piece2, time, depth) {
+    let cache3 = paths.get(piece2);
+    if (!cache3 || cache3.depth !== depth) {
+      cache3 = { depth, blocks: /* @__PURE__ */ new Map() };
+      paths.set(piece2, cache3);
+    }
+    const sample = time * rate, start = Math.floor(sample / block) * block;
+    let points = cache3.blocks.get(start);
+    if (points === void 0) {
+      points = planBlock(piece2, start, depth);
+      if (cache3.blocks.size >= 12) cache3.blocks.delete(cache3.blocks.keys().next().value);
+      cache3.blocks.set(start, points);
+    }
+    if (!points) return [0, 0];
+    const i2 = Math.floor(sample) - start + 1, u = sample - Math.floor(sample);
+    return [0, 1].map((h) => {
+      const a = points[i2 - 1][h], b = points[i2][h], c = points[i2 + 1][h], d = points[i2 + 2][h];
+      return Math.max(0, lerp(b, c, smooth(u)) + u * (1 - u) * lerp(c - a, d - b, u) * 0.5);
+    });
   }
   function handPoses(piece2, time, origin2, depth) {
     const poses = [0, 1].map((hand) => pose(piece2, hand, time, origin2, depth));
     if (!piece2.imported || !poses[0] || !poses[1]) return poses;
-    const [left, right] = poses;
-    const overlap = Math.max(
-      4.85 - (right.offset - left.offset),
-      left.shadow[1][0] + 0.77 - right.shadow[1][0]
-    );
-    if (overlap <= 0) return poses;
-    const free = poses.map((p) => smooth((p.distance - contactTime) / 0.073));
-    const total = Math.max(1, free[0] + free[1]);
+    const shifts = clearance(piece2, time, depth);
+    const ground = onKeyboard(poses);
     poses.forEach((p, h) => {
-      const shift = p.dir * overlap * free[h] / total;
+      const shift = p.dir * shifts[h] * ground * smooth((p.distance - contactTime) / 0.044);
       p.offset += shift;
       for (const point2 of p.shadow) {
         point2[0] += shift;
@@ -3957,9 +4105,10 @@ THE SOFTWARE.
         Z += w * (x2 * m[a + 8] + y * m[a + 9] + z * m[a + 10] + m[a + 11]);
       }
       const arm = smooth((-y - 3.4) / 2.9);
-      Z += arm * 0.26;
+      const cross = hand.across * Math.max(0, -y - 3.15);
+      Z += arm * 0.26 + hand.across * smooth((-y - 2) / 2) * 2.3 * (1 - hand.air);
       const cuff = smooth((-y - 3.46) / 0.27);
-      v[i2] = X * (1 + cuff * 0.22) + Math.max(0, -y - 4) * hand.si * 0.29;
+      v[i2] = X * (1 + cuff * 0.22) + Math.max(0, -y - 4) * hand.si * 0.29 + cross * 1.4;
       v[i2 + 1] = Y + Math.min(0, y + 5.5) * 4.4;
       v[i2 + 2] = Z + cuff * 0.17;
     }
@@ -3991,7 +4140,7 @@ out vec3 vNormal,albedo,vPoint,vRest;
 void main(){
  mat2 r=mat2(rotation.x,-rotation.y,rotation.y,rotation.x);
  vec2 p=(r*position.xy)*vec2(base.z,1.)+base.xy;
- gl_Position=vec4(2.*p*base.w/resolution-1.,-position.z*.15,1.);
+ gl_Position=vec4(2.*p*base.w/resolution-1.,-position.z*.11,1.);
  vPoint=vec3(r*position.xy,position.z);
  vNormal=vec3(r*normalize(normal).xy,normalize(normal).z);
  vRest=rest;albedo=color;
@@ -4189,8 +4338,8 @@ void main(){
       const poses = handPoses(piece2, time, origin2, kh / u);
       for (const current of poses) {
         if (!current) continue;
-        const { dir, offset, by, bz, joints, shadow, co, si, roll } = current;
-        deform({ joints, bz, roll, si });
+        const { dir, offset, by, joints, shadow, co, si } = current;
+        deform(current);
         result.push(shadow);
         const lights = new Float32Array(12);
         const local = lit.map((e) => {
@@ -4900,7 +5049,7 @@ void main(){
       }
     })
   );
-  var rate = 24e3;
+  var rate2 = 24e3;
   var size = 65536;
   var wave = Float32Array.from({ length: size }, (_, k) => Math.sin(k * 2 * Math.PI / size));
   var hz = (n) => 440 * 2 ** ((n - 69) / 12);
@@ -4915,7 +5064,7 @@ void main(){
     if (cache2.has(n)) return cache2.get(n);
     const f = hz(n) * (1 + 6e-8 * (n - 60) ** 3);
     const seconds = Math.max(2.2, Math.min(9, 6 * (260 / f) ** 0.45));
-    const buf = ctx2.createBuffer(1, Math.floor(seconds * rate), rate);
+    const buf = ctx2.createBuffer(1, Math.floor(seconds * rate2), rate2);
     const samples = buf.getChannelData(0);
     const rand = random(n * 37 + 73);
     const B = 118e-6 + 45e-8 * (n - 51) ** 2 + 75e-5 * Math.max(0, (n - 74) / 22) ** 3;
@@ -4927,11 +5076,11 @@ void main(){
       const wood = Math.min(1, (freq / 118) ** 1.55) * (1 + 0.14 * Math.sin(freq / 56) + 0.1 * rand());
       const amp = scale * wood * hammer * (k === 1 ? 1.92 : 1.45) / k ** 1.38 / (1 + (freq / 4300) ** 2);
       const decay = (0.53 + f / 535) * (0.88 + 0.138 * k ** 1.18) * (1 + 0.13 * rand());
-      const step = freq * size / rate, split = step * (64e-5 + 22e-5 * rand());
+      const step = freq * size / rate2, split = step * (64e-5 + 22e-5 * rand());
       const phase = size * (0.15 * rand() + 0.013 * k);
-      const damp = Math.exp(-decay / rate), fast = Math.exp(-(1.6 * decay + 1.7) / rate);
+      const damp = Math.exp(-decay / rate2), fast = Math.exp(-(1.6 * decay + 1.7) / rate2);
       let a = 0.56 * amp, b = 0.44 * amp;
-      const limit = Math.min(samples.length, Math.ceil(rate * 9 / decay));
+      const limit = Math.min(samples.length, Math.ceil(rate2 * 9 / decay));
       for (let i2 = 0; i2 < limit; i2++) {
         const p = phase + i2 * step;
         samples[i2] += a * wave[p - i2 * split & 65535] + b * wave[p + i2 * split & 65535];
@@ -4940,9 +5089,9 @@ void main(){
       }
     }
     let low = 0, high = 0;
-    const rise = rate * (2e-3 + 1.25 / (f + 220));
-    for (let i2 = 0; i2 < rate * 0.18; i2++) {
-      const t = i2 / rate;
+    const rise = rate2 * (2e-3 + 1.25 / (f + 220));
+    for (let i2 = 0; i2 < rate2 * 0.18; i2++) {
+      const t = i2 / rate2;
       low += 0.29 * (rand() - low);
       high += 0.065 * (low - high);
       const strike2 = (0.104 * (low - high) + 0.09 * high) * Math.exp(-t * 96);

@@ -57,17 +57,21 @@ function fingering(piece, hand) {
     }
     // Estimate where the other wrist needs room, including the few
     // milliseconds of stagger between hands in expressive playback.
+    g.over = notes.some((e) => e.over)
     let boundary = -Infinity
-    if (piece.imported) {
+    if (piece.imported && !g.over) {
       const events = piece.events
       for (
-        let i = lowerBound(events, g.at - 0.06);
-        i < events.length && events[i].at < g.at + 0.06;
+        let i = lowerBound(events, g.at - 0.32);
+        i < events.length && events[i].at < g.at + 0.32;
         i++
       ) {
         const other = events[i]
-        if (other.hand !== hand)
-          boundary = Math.max(boundary, ((other.x + notes[0].x) * dir) / 2 + 2.35)
+        if (other.hand !== hand && !other.over) {
+          const gap = Math.abs(other.at - g.at)
+          const room = 2.55 - 5 * smooth((gap - 0.15) / 0.17)
+          boundary = Math.max(boundary, ((other.x + notes[0].x) * dir) / 2 + room)
+        }
       }
     }
     const options = []
@@ -111,9 +115,10 @@ function fingering(piece, hand) {
           (black(n.n) && (finger === 0 || finger === 4) ? 50 : 0)
         )
       }, 0)
+      if (g.over) cost += 4 * (fingers.reduce((s, f) => s + f, 0) / fingers.length - 2) ** 2
       cost += 48 * Math.max(0, boundary - x) ** 2
       // Leave space for the opposite thumb in the common register.
-      const separation = piece.composer || piece.imported ? 0.065 : 1.18
+      const separation = piece.imported ? 0.012 : piece.composer ? 0.065 : 1.18
       cost += separation * Math.max(0, (hand ? 27 : -22) - x) ** 2
       let prior,
         minimum = Infinity
@@ -225,7 +230,16 @@ function fingering(piece, hand) {
       b = groups[i],
       c = groups[i + 1]
     b.velocity = 0
-    if (!a || !c || b.at - a.at > 0.62 || c.at - b.at > 0.62 || b.notes.length > 1) continue
+    if (
+      !a ||
+      !c ||
+      a.over !== b.over ||
+      c.over !== b.over ||
+      b.at - a.at > 0.62 ||
+      c.at - b.at > 0.62 ||
+      b.notes.length > 1
+    )
+      continue
     const u = (b.center - a.center) / (b.at - a.at),
       v = (c.center - b.center) / (c.at - b.at)
     if (u * v > 0) b.velocity = (2 * u * v) / (u + v)
@@ -310,6 +324,10 @@ export function pose(piece, hand, t, origin, depth) {
   )
   const phase = clamp((t - next.at + move) / Math.max(0.01, move))
   const s = smooth(phase)
+  // Pick up the whole hand before the wrists meet. Maintain clearance
+  // through the middle of the leap and land before the next attack.
+  const across = lerp(+prev.over, +next.over, s)
+  const air = prev.over === next.over ? 0 : smooth(phase / 0.32) * smooth((1 - phase) / 0.32)
   const tangent = phase * (1 - phase) * move * (prev.velocity * (1 - phase) - next.velocity * phase)
   const cx = lerp(prev.center, next.center, s) + tangent
   const leap = Math.sin(phase * Math.PI) ** 2
@@ -375,7 +393,7 @@ export function pose(piece, hand, t, origin, depth) {
         anchor = e.x * dir - cx
       }
     }
-    down *= smooth(accent * 1.4)
+    down *= smooth(accent * 1.4) * (1 - air)
     const rest = 1 - accent
     const strikeY =
       Math.min(lerp(a.y, b.y, s), depth * 0.31) +
@@ -482,25 +500,124 @@ export function pose(piece, hand, t, origin, depth) {
     Math.max(0, prev.at - t, t - prev.lastOnset),
     Math.max(0, next.at - t, t - next.lastOnset),
   )
-  return { dir, offset, by, bz, joints, shadow, co, si, roll, distance }
+  // Translate the rig after solving the fingers so the lift doesn't
+  // stretch the phalanges. Pull the moving wrist toward the player.
+  const rise = 3.1 * air,
+    retreat = 0.8 * air
+  if (air) {
+    for (let j = 2; j < joints.length; j += 4) joints[j] += rise
+    for (const pt of shadow) {
+      pt[1] -= retreat
+      if (pt.length > 2) {
+        pt[2] += rise
+        pt[4] -= retreat
+      }
+    }
+  }
+  return {
+    dir,
+    offset,
+    by: by - retreat,
+    bz: bz + rise,
+    joints,
+    shadow,
+    co,
+    si,
+    roll,
+    distance,
+    across,
+    air,
+  }
 }
 
-// A wrist may yield while travelling or resting. Never translate an
-// attacking fingertip off its key to enforce a preferred wrist spacing.
+// Solve clearance in score time. A hand with time to spare can move
+// aside before a run and stay there until the other hand is past.
+// Sampling in overlapping blocks makes seeking independent of frame rate.
+const paths = new WeakMap()
+const rate = 40
+const passes = 20
+const block = 40
+function onKeyboard(pair) {
+  return 1 - Math.max(...pair.map((p) => Math.max(p.air, smooth(p.across / 0.12))))
+}
+function planBlock(piece, start, depth) {
+  const padding = passes + 1
+  const count = block + 2 * padding + 1
+  const frames = []
+  for (let i = 0; i < count; i++) {
+    const t = (start + i - padding) / rate
+    const pair = [0, 1].map((h) => pose(piece, h, t, 0, depth))
+    const [left, right] = pair
+    const ground = onKeyboard(pair)
+    // Thumbs can alternate on the same key at different depths.
+    // Do not rock both wrists sideways if the pads already clear.
+    const a = left.shadow[1],
+      b = right.shadow[1]
+    const thumbGap = 0.9 * (1 - smooth((Math.hypot(a[1] - b[1], a[2] - b[2]) - 0.32) / 0.72))
+    const required = ground * Math.max(5.05 - (right.offset - left.offset), a[0] + thumbGap - b[0])
+    const free = pair.map((p) => smooth((p.distance - contactTime) / 0.24))
+    frames.push({ free, required, ground, x: pair.map((p) => p.offset * p.dir) })
+  }
+  if (!frames.some((f) => f.required > -2 && f.ground)) return null
+  // Constrained smoothing of the wrist path. Each pass propagates a
+  // clearance requirement one sample in both directions. The padding
+  // is wider than this support, so adjacent blocks agree at the seam.
+  let offsets = frames.map(() => [0, 0]),
+    next = frames.map(() => [0, 0])
+  for (let pass = 0; pass < passes; pass++) {
+    for (let i = 1; i < count - 1; i++) {
+      const { free, x, required, ground } = frames[i]
+      const q = next[i]
+      for (let h = 0; h < 2; h++) {
+        const curvature = frames[i - 1].x[h] + frames[i + 1].x[h] - 2 * x[h]
+        const mean = (offsets[i - 1][h] + offsets[i + 1][h] + curvature) * 0.5
+        q[h] =
+          ground *
+          smooth((required + 2) / 2) *
+          Math.max(0, (mean * 0.7 + offsets[i][h] * 0.3) * 0.986 * Math.min(1, free[h] * 3.6))
+      }
+      const weights = free[0] ** 2 + free[1] ** 2
+      const deficit = Math.max(0, required - q[0] - q[1])
+      for (let h = 0; h < 2; h++) q[h] += (deficit * free[h] ** 2) / Math.max(0.02, weights)
+    }
+    const swap = offsets
+    offsets = next
+    next = swap
+  }
+  return offsets.slice(padding - 1, padding + block + 2)
+}
+function clearance(piece, time, depth) {
+  let cache = paths.get(piece)
+  if (!cache || cache.depth !== depth) {
+    cache = { depth, blocks: new Map() }
+    paths.set(piece, cache)
+  }
+  const sample = time * rate,
+    start = Math.floor(sample / block) * block
+  let points = cache.blocks.get(start)
+  if (points === undefined) {
+    points = planBlock(piece, start, depth)
+    if (cache.blocks.size >= 12) cache.blocks.delete(cache.blocks.keys().next().value)
+    cache.blocks.set(start, points)
+  }
+  if (!points) return [0, 0]
+  const i = Math.floor(sample) - start + 1,
+    u = sample - Math.floor(sample)
+  return [0, 1].map((h) => {
+    const a = points[i - 1][h],
+      b = points[i][h],
+      c = points[i + 1][h],
+      d = points[i + 2][h]
+    return Math.max(0, lerp(b, c, smooth(u)) + u * (1 - u) * lerp(c - a, d - b, u) * 0.5)
+  })
+}
 export function handPoses(piece, time, origin, depth) {
   const poses = [0, 1].map((hand) => pose(piece, hand, time, origin, depth))
   if (!piece.imported || !poses[0] || !poses[1]) return poses
-  const [left, right] = poses
-  // With a wide grip, thumbs can extend past the usual wrist clearance.
-  const overlap = Math.max(
-    4.85 - (right.offset - left.offset),
-    left.shadow[1][0] + 0.77 - right.shadow[1][0],
-  )
-  if (overlap <= 0) return poses
-  const free = poses.map((p) => smooth((p.distance - contactTime) / 0.073))
-  const total = Math.max(1, free[0] + free[1])
+  const shifts = clearance(piece, time, depth)
+  const ground = onKeyboard(poses)
   poses.forEach((p, h) => {
-    const shift = (p.dir * overlap * free[h]) / total
+    const shift = p.dir * shifts[h] * ground * smooth((p.distance - contactTime) / 0.044)
     p.offset += shift
     for (const point of p.shadow) {
       point[0] += shift
@@ -610,9 +727,11 @@ function deform(hand) {
     // A small amount of soft-tissue shaping around the bind-pose
     // centreline preserves the changing width of the finger at each joint.
     const arm = smooth((-y - 3.4) / 2.9)
-    Z += arm * 0.26
+    // The elbow stays on its own side when reaching over the other arm.
+    const cross = hand.across * Math.max(0, -y - 3.15)
+    Z += arm * 0.26 + hand.across * smooth((-y - 2) / 2) * 2.3 * (1 - hand.air)
     const cuff = smooth((-y - 3.46) / 0.27)
-    v[i] = X * (1 + cuff * 0.22) + Math.max(0, -y - 4) * hand.si * 0.29
+    v[i] = X * (1 + cuff * 0.22) + Math.max(0, -y - 4) * hand.si * 0.29 + cross * 1.4
     v[i + 1] = Y + Math.min(0, y + 5.5) * 4.4
     v[i + 2] = Z + cuff * 0.17
   }
@@ -654,7 +773,7 @@ out vec3 vNormal,albedo,vPoint,vRest;
 void main(){
  mat2 r=mat2(rotation.x,-rotation.y,rotation.y,rotation.x);
  vec2 p=(r*position.xy)*vec2(base.z,1.)+base.xy;
- gl_Position=vec4(2.*p*base.w/resolution-1.,-position.z*.15,1.);
+ gl_Position=vec4(2.*p*base.w/resolution-1.,-position.z*.11,1.);
  vPoint=vec3(r*position.xy,position.z);
  vNormal=vec3(r*normalize(normal).xy,normalize(normal).z);
  vRest=rest;albedo=color;
@@ -853,8 +972,8 @@ export class Hands {
     const poses = handPoses(piece, time, origin, kh / u)
     for (const current of poses) {
       if (!current) continue
-      const { dir, offset, by, bz, joints, shadow, co, si, roll } = current
-      deform({ joints, bz, roll, si })
+      const { dir, offset, by, joints, shadow, co, si } = current
+      deform(current)
       result.push(shadow)
       const lights = new Float32Array(12)
       // Choose nearby reflections separately for each hand so the second

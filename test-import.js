@@ -1,10 +1,10 @@
 import { handPoses } from './src/hands.js'
-import { black } from './src/score.js'
+import { black, keyX } from './src/score.js'
 import { perform } from './src/performance.js'
 import { chromium } from 'playwright-core'
 import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { build } from 'esbuild'
 import { zipSync, strToU8 } from 'fflate'
 import { writeMidi } from 'midi-file'
@@ -274,6 +274,81 @@ try {
     assert.equal(Math.abs(track.events[0].finger - track.events[1].finger), 1)
     assert.ok(!track.approximate)
   }
+  // Adjacent runs should not make the wrists take turns bouncing apart.
+  // Sample past block boundaries, then seek back to the same pose.
+  for (const pitches of [
+    [60, 60],
+    [60, 62, 62, 64],
+  ]) {
+    const events = Array.from({ length: 24 }, (_, i) => {
+      const n = pitches[i % pitches.length]
+      return { n, x: keyX(n), hand: i % 2, at: 0.1 + i * 0.12, v: 0.6, dur: 0.09 }
+    })
+    const piece = { events, imported: true }
+    const seek = handPoses(piece, 1, 0, 6.32)
+    let prev, velocity
+    for (let frame = 6; frame <= 171; frame++) {
+      const pair = handPoses(piece, frame / 60, 0, 6.32)
+      const x = pair.map((p) => p.offset)
+      assert.ok(x[1] - x[0] > 4.8)
+      if (prev) {
+        const v = x.map((value, h) => value - prev[h])
+        if (velocity)
+          assert.ok(
+            v.every((value, h) => Math.abs(value - velocity[h]) < 0.12),
+            'Abrupt wrist reversal',
+          )
+        velocity = v
+      }
+      prev = x
+    }
+    assert.deepEqual(handPoses(piece, 1, 0, 6.32), seek)
+  }
+  const drill = readFileSync('examples/crossover.musicxml', 'utf8')
+  const exercise = await read('crossover.musicxml', drill)
+  for (const track of [exercise, perform(exercise)]) {
+    const reaches = track.events.filter((e) => e.over)
+    assert.deepEqual(
+      reaches.map((e) => [e.hand, e.n]),
+      [
+        [0, 79],
+        [1, 43],
+      ],
+    )
+    for (const e of reaches) {
+      const pair = handPoses(track, e.at, 0, 6.32)
+      assert.ok(pair[0].offset > pair[1].offset + 4)
+      for (const direction of [-1, 1]) {
+        let passed = false
+        for (let f = 1; f <= 60; f++) {
+          const hands = handPoses(track, e.at + (direction * f) / 60, 0, 6.32)
+          const gap = hands[1].offset - hands[0].offset
+          if (Math.abs(gap) < 1) {
+            passed = true
+            assert.ok(
+              hands[e.hand].bz > hands[1 - e.hand].bz + 2.5,
+              'Moving hand must clear the other wrist',
+            )
+            assert.ok(
+              hands[e.hand].shadow.slice(1).every((pt) => pt[2] > 3),
+              'Lift every finger',
+            )
+          }
+          if (f === 60) assert.ok(gap > 4.8 && passed, 'Return to uncrossed position')
+        }
+      }
+    }
+    for (const e of track.events) {
+      const hand = handPoses(track, Math.ceil(e.at * 30) / 30, 0, 6.32)[e.hand]
+      const pad = hand.shadow[e.finger + 1]
+      assert.ok(
+        pad[5] > 0.98 && Math.abs(pad[0] - e.x) < 0.05 && pad[2] < 0.3,
+        'Land on the played key',
+      )
+    }
+  }
+  const fast = await read('fast.musicxml', drill.replace('tempo="96"', 'tempo="240"'))
+  assert.ok(!fast.events.some((e) => e.over), 'Skip a crossing without time to get there and back')
   const parsed = await read('test.musicxml', score)
   assert.equal(parsed.title, 'Étude & <Test>')
   assert.equal(parsed.events.length, 4)

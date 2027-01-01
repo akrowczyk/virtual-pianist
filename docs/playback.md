@@ -8,6 +8,12 @@ Load the [Bach example](../examples/bach-prelude.musicxml) and follow the line b
 
 The player shows a falling piano roll. To read or edit conventional staff notation, open the MusicXML in a notation editor.
 
+## Hand movement
+
+Load [Over and Back](../examples/crossover.musicxml) to try a short crossing exercise. In bar 1 the left hand reaches over the right. In bar 3 the right hand reaches over the left. Try half speed to watch the moving wrist rise while the other hand keeps playing.
+
+For imported scores the player looks ahead to give the hands room in close passages. It uses the staff or MIDI track as a clue for short crossings when one part stays in the middle and the other can reach across and return in time. If the parts are ambiguous or the leap is too fast, it keeps the lower notes on the left and the higher notes on the right. PDF recognition can lose staff assignments, so the same passage may look different in a scan and its original MusicXML.
+
 ## Playback order
 
 For an imported score with jumps, click **Playback order** under the title. Each row shows the written bars in the order you will hear them. Select a row to seek to that point. The piano, animation, progress bar and video exporter follow the same route.

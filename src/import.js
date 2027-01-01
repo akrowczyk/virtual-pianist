@@ -239,14 +239,96 @@ function distribute(events) {
     paths = playable.length ? playable : choices
     i = j
   }
+  const groups = []
   for (let path = paths.reduce((a, b) => (a.cost < b.cost ? a : b)); path.prev; path = path.prev) {
     const { chord, k } = path
+    groups.push(chord)
     const level = Math.min(1, (4 / chord.length) ** 0.36)
     chord.forEach((e, index) => {
       if (level < 1) e.balance = level
       e.hand = Number(index >= k)
-      delete e.hint
     })
+  }
+  planCrossings(groups.reverse())
+  for (const e of events) delete e.hint
+}
+
+// A pitch split would swap players in the middle of an accompaniment.
+// Look for short excursions on a distinct staff/track that return home
+// while the other part stays in the middle. Mirror the test for RH over LH.
+function planCrossings(groups) {
+  for (const hand of [0, 1]) {
+    const dir = hand ? -1 : 1
+    const strokes = []
+    let anchor
+    for (const [index, group] of groups.entries()) {
+      const notes = group.filter((e) => e.hint === hand)
+      const other = group.filter((e) => e.hint === 1 - hand)
+      if (other.length) anchor = other
+      if (!notes.length) continue
+      const xs = notes.map((e) => dir * e.x)
+      strokes.push({
+        index,
+        at: group[0].at,
+        notes,
+        anchor,
+        lo: Math.min(...xs),
+        hi: Math.max(...xs),
+      })
+    }
+    for (let i = 1; i < strokes.length - 1; i++) {
+      const home = strokes[i - 1],
+        first = strokes[i]
+      if (first.lo - home.hi < 8 || home.notes.some((e) => e.hand !== hand)) continue
+      let low = first.lo
+      for (let j = i; j < Math.min(i + 6, strokes.length - 1); j++) {
+        const last = strokes[j],
+          back = strokes[j + 1]
+        low = Math.min(low, last.lo)
+        if (low - home.hi < 8 || last.at - first.at > 2.5) break
+        if (low - back.hi < 8 || back.notes.some((e) => e.hand !== hand)) continue
+        // Reserve enough time to lift clear and land on each side.
+        const out = first.at - home.at,
+          ret = back.at - last.at
+        if (
+          Math.max(out, ret) > 2.5 ||
+          out < 0.12 + (first.hi - home.lo) / 36 ||
+          ret < 0.12 + (last.hi - back.lo) / 36
+        )
+          continue
+        const passage = groups.slice(home.index, back.index + 1)
+        if (
+          passage.some(
+            (group) =>
+              group.some((e) => e.hint == null || e.over) ||
+              [0, 1].some((h) => {
+                const part = group.filter((e) => e.hint === h)
+                return part.length > 5 || (part.length && part.at(-1).x - part[0].x > handSpan)
+              }),
+          )
+        )
+          continue
+        const middle = passage.flat().filter((e) => e.hint !== hand)
+        if (home.anchor?.some((e) => e.at < home.at - 0.02 && e.at + e.dur > home.at))
+          middle.push(...home.anchor)
+        if (
+          !middle.some((e) => e.at <= first.at + 0.04 && e.at + e.dur >= first.at - 0.12) ||
+          !middle.some((e) => e.at <= last.at + 0.04 && e.at + e.dur >= last.at - 0.12)
+        )
+          continue
+        const xs = middle.map((e) => e.x * dir)
+        if (
+          Math.min(...xs) < Math.max(home.hi, back.hi) + 3.5 ||
+          Math.max(...xs) > low - 5 ||
+          Math.max(...xs) - Math.min(...xs) > 5
+        )
+          continue
+        for (const group of passage) for (const e of group) e.hand = e.hint
+        for (let k = i; k <= j; k++) for (const e of strokes[k].notes) e.over = true
+        i = j + 1
+        break
+      }
+    }
   }
 }
 
